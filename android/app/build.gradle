@@ -39,7 +39,13 @@ android {
         }
     }
     buildTypes {
+        debug {
+            applicationIdSuffix '.staging'
+            versionNameSuffix '-staging'
+            resValue 'string', 'app_name', 'Vedora Test'
+        }
         release {
+            resValue 'string', 'app_name', 'Vedora'
             if (hasSigning) signingConfig signingConfigs.release
             minifyEnabled false
         }
