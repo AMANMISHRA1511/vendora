@@ -1,40 +1,318 @@
-import 'dart:convert';
-import 'package:url_launcher/url_launcher.dart';
+import 'dart:async';
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
-const owner = bool.fromEnvironment('OWNER_APP');
-const origin = String.fromEnvironment('API_ORIGIN',defaultValue:'https://vedora-staging.onrender.com');
-const maroon=Color(0xff800f20);
-const gold=Color(0xffffb82e);
+import 'package:url_launcher/url_launcher.dart';
+import 'api.dart';
+import 'design.dart';
+import 'forms.dart';
+import 'checkout.dart';
+
 final api=Api();
-class Api {
- final storage=const FlutterSecureStorage();
- Future<dynamic> call(String path,{Map<String,dynamic>? body,String? method}) async {
- final uri=Uri.parse(origin+'/api'+path);
- if(uri.scheme!='https') throw Exception('HTTPS required');
- final token=await storage.read(key:'session');
- final req=http.Request(method??(body==null?'GET':'POST'),uri);
- req.followRedirects=false;
- req.headers.addAll({'Accept':'application/json','Content-Type':'application/json',if(token!=null)'Cookie':token});
- if(body!=null)req.body=jsonEncode(body);
- final res=await http.Response.fromStream(await req.send().timeout(const Duration(seconds:25)));
- if(res.statusCode>=300)throw Exception('Request failed (${res.statusCode}): ${res.body}');
- final cookie=res.headers['set-cookie'];
- if(cookie!=null&&cookie.startsWith('vedora_session='))await storage.write(key:'session',value:cookie.split(';').first);
- return jsonDecode(res.body);
- }
+void main()=>runApp(MaterialApp(debugShowCheckedModeBanner:false,title:ownerApp?'Vedora Pandit':'Vedora Customer',theme:vedoraTheme(),home:const Home()));
+
+class Home extends StatefulWidget{
+ const Home({super.key});
+ @override State<Home> createState()=>_HomeState();
 }
-void main()=>runApp(MaterialApp(debugShowCheckedModeBanner:false,title:owner?'Vedora Pandit':'Vedora Customer',theme:ThemeData(useMaterial3:true,colorScheme:ColorScheme.fromSeed(seedColor:maroon),scaffoldBackgroundColor:const Color(0xfffffaf3),filledButtonTheme:FilledButtonThemeData(style:FilledButton.styleFrom(backgroundColor:maroon,minimumSize:const Size(0,48)))),home:const Home()));
-class Home extends StatefulWidget{const Home({super.key});@override State<Home> createState()=>_Home();}
-class _Home extends State<Home>{
- int tab=0; bool preview=true; Map site={}; List items=[]; String error=''; bool busy=false;
- @override void initState(){super.initState();load();}
- Future<void> run(Future<void> Function() f)async{if(busy)return;setState((){busy=true;error='';});try{await f();}catch(e){if(mounted)setState(()=>error=e.toString());}finally{if(mounted)setState(()=>busy=false);}}
- Future<void> load()=>run(()async{final cfg=await api.call('/config') as Map; final readOnly=cfg['demo']==true||cfg['staging']==true;final s=await api.call('/site');final me=(await api.call('/me') as Map)['user'];final signedIn=me is Map&&me['role']==(owner?'admin':'customer');final path=owner?(tab==2?'/products':signedIn?'/owner/calendar':null):(tab==2?'/products':tab==1?(signedIn?'/orders':null):'/pandits');final dynamic d=path==null?[]:await api.call(path);if(mounted)setState((){preview=readOnly;site=s as Map;items=d is List?d:[];});});
- Future<Map<String,dynamic>?> form(String title,List<String> fields)async{final c={for(final f in fields)f:TextEditingController()};final result=await showDialog<Map<String,dynamic>>(context:context,builder:(ctx)=>AlertDialog(title:Text(title),content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[for(final f in fields)TextField(controller:c[f],obscureText:f=='password'||f=='setup_token'||f=='verification_receipt',decoration:InputDecoration(labelText:f.replaceAll('_',' ')))])),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Cancel')),FilledButton(onPressed:()=>Navigator.pop(ctx,{for(final f in fields)f:c[f]!.text}),child:const Text('Continue'))]));for(final v in c.values){v.dispose();}return result;}
- Future<void> auth(bool register)async{if(owner&&register){try{final setup=await api.call('/owner/setup') as Map;if(!mounted)return;final uri=Uri.tryParse(setup['verification_url']?.toString()??'');if(setup['available']!=true||setup['kyc_ready']!=true||uri==null||uri.scheme!='https'||uri.host.isEmpty||uri.userInfo.isNotEmpty){await showDialog<void>(context:context,builder:(ctx)=>AlertDialog(title:const Text('PAN & identity verification'),content:const Text('PAN and consent-based Aadhaar offline verification (or passport, driving licence or voter ID) are required. Authorized verification is not configured. Do not submit document numbers or photos here.'),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Close'))]));return;}final consent=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:const Text('Verify PAN and identity'),content:const Text('Continue to the authorized verifier for PAN and Aadhaar or an alternate document. Review its privacy notice and consent choices. Vedora accepts only a signed receipt.'),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancel')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Continue'))]));if(consent!=true)return;if(!await launchUrl(uri,mode:LaunchMode.externalApplication))throw Exception('Unable to open verifier');}catch(e){if(mounted)setState(()=>error=e.toString());return;}}else if(preview){setState(()=>error='Production service is not configured. No real data collected.');return;}final d=await form(register?'Register':'Sign in',register?(owner?['name','email','phone','password','city','specialty','price','setup_token','verification_receipt']:['name','email','phone','password']):['email','password']);if(d==null)return;await run(()async{await api.call(register?(owner?'/owner/register':'/register'):(owner?'/owner/login':'/customer/login'),body:d);});await load();}
- Future<void> book(Map p)async{if(preview)return;await run(()async{final slots=await api.call('/pandits/${p['id']}/slots') as List;if(!mounted)return;final slot=await showDialog<Map>(context:context,builder:(ctx)=>SimpleDialog(title:const Text('Choose available date & time'),children:[for(final s in slots)SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,s),child:Text(DateTime.fromMillisecondsSinceEpoch((s['start'] as num).toInt()*1000,isUtc:true).add(const Duration(hours:5,minutes:30)).toString().substring(0,16)+' IST')),if(slots.isEmpty)const Padding(padding:EdgeInsets.all(16),child:Text('No free slots'))]));if(slot==null||!mounted)return;final d=await form('Ceremony details',['ceremony','venue','notes']);if(d==null||!mounted)return;final ok=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:const Text('Confirm appointment'),content:Text('Fee: ₹${(p['price'] as num)/100}. Pay later if enabled by the owner.'),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancel')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Confirm'))]));if(ok!=true)return;await api.call('/orders',body:{...d,'kind':'appointment','slot_id':slot['id'],'mode':'offline'});if(mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Appointment request saved')));});await load();}
- Future<void> addSlot()async{if(preview){setState(()=>error='Production service not configured');return;}final d=await form('Add availability',['start','duration']);if(d==null)return;await run(()async{await api.call('/owner/slots',body:d);});await load();}
- @override Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:Text(site['name']?.toString()??'Vedora'),actions:[IconButton(onPressed:load,icon:const Icon(Icons.refresh)),IconButton(onPressed:()=>auth(false),icon:const Icon(Icons.person_outline))]),body:RefreshIndicator(onRefresh:load,child:ListView(padding:const EdgeInsets.all(16),children:[if(busy)const LinearProgressIndicator(),if(preview)const Text('Empty preview · real registration not yet activated'),if(error.isNotEmpty)Text(error,style:const TextStyle(color:maroon)),Container(padding:const EdgeInsets.all(24),decoration:BoxDecoration(color:maroon,borderRadius:BorderRadius.circular(20)),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[const Text('ॐ',style:TextStyle(color:gold,fontSize:42)),Text(owner?'Namaste, Pandit Ji':'Book authentic puja & rituals',style:const TextStyle(color:Colors.white,fontSize:28,fontWeight:FontWeight.bold)),const SizedBox(height:12),FilledButton(style:FilledButton.styleFrom(backgroundColor:gold,foregroundColor:Colors.black),onPressed:owner?addSlot:()=>auth(false),child:Text(owner?'Add availability':'Sign in to book'))])),const SizedBox(height:16),OutlinedButton(onPressed:()=>auth(true),child:const Text('Create account')),Text(owner?'Appointment calendar':tab==2?'Puja essentials':tab==1?'My bookings':'Puja services',style:Theme.of(context).textTheme.headlineSmall),if(items.isEmpty)const Card(child:Padding(padding:EdgeInsets.all(16),child:Text('No records yet.'))),for(final x in items)Card(child:ListTile(title:Text((x['name']??x['kind']??x['customer']??'Available slot').toString()),subtitle:Text((x['description']??x['status']??x['start']??'').toString()),trailing:!owner&&tab==0?FilledButton(onPressed:()=>book(x),child:const Text('Book')):null))])),bottomNavigationBar:NavigationBar(selectedIndex:tab,onDestinationSelected:(i){setState(()=>tab=i);load();},destinations:const [NavigationDestination(icon:Icon(Icons.home_outlined),label:'Home'),NavigationDestination(icon:Icon(Icons.calendar_month),label:'Bookings'),NavigationDestination(icon:Icon(Icons.shopping_bag_outlined),label:'Products')]));
+class _HomeState extends State<Home> with WidgetsBindingObserver{
+ int tab=0;
+ bool busy=false,loaded=false,live=false,queued=false,disposed=false;
+ String error='';
+ Json site={},cfg={},user={},admin={};
+ List<Json> pandits=[],products=[],orders=[],slots=[],chats=[];
+ late final LiveFeed feed;
+ Timer? fallback,debounce;
+ bool get signedIn=>user['id']!=null;
+ bool get preview=>!loaded||previewConfig(cfg);
+ String get ownerName=>site['ready']==true?str(site['name'],'Pandit Ji'):'Pandit Ji';
+ List<Json> get customers=>records(admin['users']).where((u)=>u['role']=='customer').toList();
+ Json get metrics=>object(admin['metrics']);
+ @override void initState(){
+  super.initState();
+  WidgetsBinding.instance.addObserver(this);
+  feed=LiveFeed(api,requestRefresh,(v){if(mounted&&!disposed)setState(()=>live=v);});
+  load();
+  feed.start();
+  fallback=Timer.periodic(const Duration(seconds:12),(_){if(!live)requestRefresh();});
+ }
+ @override void didChangeAppLifecycleState(AppLifecycleState state){
+  if(state==AppLifecycleState.resumed){feed.start();requestRefresh();}
+  else if(state==AppLifecycleState.paused||state==AppLifecycleState.detached){feed.stop();}
+ }
+ @override void dispose(){disposed=true;WidgetsBinding.instance.removeObserver(this);debounce?.cancel();fallback?.cancel();feed.stop();super.dispose();}
+ void requestRefresh(){
+  if(disposed)return;
+  queued=true;debounce?.cancel();
+  debounce=Timer(const Duration(milliseconds:300),(){if(mounted&&!busy){queued=false;load(quiet:true);}});
+ }
+ void notify(String s){if(mounted)ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(s)));}
+ Future<bool> run(Future<void> Function() f,{bool quiet=false})async{
+  if(busy||disposed)return false;
+  setState((){busy=true;if(!quiet)error='';});
+  try{await f();return true;}
+  catch(e){if(mounted)setState(()=>error=e.toString().replaceFirst('Exception: ',''));return false;}
+  finally{if(mounted&&!disposed){setState(()=>busy=false);if(queued)requestRefresh();}}
+ }
+ Future<void> load({bool quiet=false})async{
+  await run(()async{
+   final config=object(await api.call('/config'));
+   final nextSite=object(await api.call('/site'));
+   final me=object(object(await api.call('/me'))['user']);
+   final nextUser=me['role']==(ownerApp?'admin':'customer')?me:<String,dynamic>{};
+   final ps=records(await api.call('/pandits'));
+   final pr=records(await api.call('/products'));
+   final session=nextUser['id']!=null;
+   final nextAdmin=ownerApp&&session?object(await api.call('/admin')):<String,dynamic>{};
+   final nextSlots=ownerApp&&session?records(await api.call('/owner/calendar')):<Json>[];
+   final nextOrders=ownerApp?records(nextAdmin['orders']):session?records(await api.call('/orders')):<Json>[];
+   final nextChats=session?records(await api.call('/chats')):<Json>[];
+   if(mounted)setState((){cfg=config;site=nextSite;user=nextUser;pandits=ps;products=pr;admin=nextAdmin;slots=nextSlots;orders=nextOrders;chats=nextChats;loaded=true;error='';});
+  },quiet:quiet);
+ }
+ bool allowLive(){
+  if(preview){notify('The production service is not activated. No real information is collected in this preview.');return false;}
+  return true;
+ }
+ void go(int n){setState(()=>tab=n);}
+ Future<Json?> form(String title,List<FieldSpec> fields,{Json initial=const {},String button='Continue'})=>Navigator.push<Json>(context,MaterialPageRoute(builder:(_)=>FieldsPage(title:title,fields:fields,initial:initial,button:button)));
+ Future<void> auth(bool register)async{
+  if(ownerApp&&register){
+   try{
+    final setup=object(await api.call('/owner/setup'));
+    if(!mounted)return;
+    final result=await Navigator.push<bool>(context,MaterialPageRoute(builder:(_)=>VerificationPage(setup:setup,onRegister:(d)async{await api.call('/owner/register',body:d);})));
+    if(result==true&&mounted){feed.start();await load();}
+   }catch(e){notify('Owner registration unavailable: '+e.toString());}
+   return;
+  }
+  if(!allowLive())return;
+  final d=await form(register?'Create customer account':'Sign in',[
+   if(register)const FieldSpec('name','Full name'),
+   const FieldSpec('email','Email',keyboard:TextInputType.emailAddress),
+   if(register)const FieldSpec('phone','Mobile number',keyboard:TextInputType.phone),
+   const FieldSpec('password','Password',secret:true),
+  ]);
+  if(d==null||!mounted)return;
+  final ok=await run(()async{await api.call(register?'/register':ownerApp?'/owner/login':'/customer/login',body:d);});
+  if(ok&&mounted){feed.start();await load();}
+ }
+ Future<bool> requireAccount()async{
+  if(!allowLive())return false;
+  if(!signedIn)await auth(false);
+  return mounted&&signedIn;
+ }
+ Future<void> logout()async{
+  await run(()async{await api.logout();if(mounted)setState((){user={};admin={};orders=[];slots=[];chats=[];});});
+  if(mounted){feed.start();await load();}
+ }
+ List<String> serviceNames(){
+  if(pandits.isEmpty)return [];
+  return str(pandits.first['specialty']).split(RegExp(r'[,;\n]')).map((x)=>x.trim()).where((x)=>x.isNotEmpty).toSet().toList();
+ }
+ String serviceArt(String service){
+  final n=service.toLowerCase();
+  if(n.contains('ganesh'))return 'ganesh';
+  if(n.contains('griha'))return 'griha';
+  if(n.contains('havan')||n.contains('yajna'))return 'havan';
+  if(n.contains('satya'))return 'satya';
+  return 'puja';
+ }
+ Future<void> book([String? ceremony])async{
+  if(!await requireAccount())return;
+  if(pandits.isEmpty){notify('No owner has published services yet.');return;}
+  final names=serviceNames();
+  if(names.isEmpty){notify('No ceremonies are currently offered.');return;}
+  if(ceremony==null){
+   ceremony=await showDialog<String>(context:context,builder:(ctx)=>SimpleDialog(title:const Text('Select a puja'),children:[for(final n in names)SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,n),child:Text(n))]));
+  }
+  if(ceremony==null||!mounted)return;
+  final result=await Navigator.push<bool>(context,MaterialPageRoute(builder:(_)=>BookingPage(api:api,pandit:pandits.first,ceremony:ceremony!,config:cfg)));
+  if(result==true&&mounted){go(1);await load();}
+ }
+ Future<void> buy(Json p)async{
+  if(!await requireAccount())return;
+  final data=await form('Delivery details',[const FieldSpec('address','Delivery address'),const FieldSpec('quantity','Quantity',keyboard:TextInputType.number)],initial:{'quantity':'1'});
+  if(data==null||!mounted)return;
+  final q=int.tryParse(str(data['quantity']))??0;
+  if(q<1||q>(p['stock'] as num)){notify('Choose a quantity that is in stock.');return;}
+  final total=(p['price'] as num)*q;
+  final result=await Navigator.push<bool>(context,MaterialPageRoute(builder:(_)=>CheckoutPage(api:api,config:cfg,title:str(p['name']),total:total.toInt(),payload:{'kind':'product','address':data['address'],'items':[{'product_id':p['id'],'qty':q}],'expected_total':total,'notify':false})));
+  if(result==true&&mounted){go(1);await load();}
+ }
+ Future<void> payBalance(Json o)async{
+  if(!await requireAccount())return;
+  if((o['balance']??0)<=0)return;
+  final result=await Navigator.push<bool>(context,MaterialPageRoute(builder:(_)=>CheckoutPage(api:api,config:cfg,title:'Outstanding balance',total:(o['balance'] as num).toInt(),payload:const {},existingOrder:str(o['id']))));
+  if(result==true&&mounted)await load();
+ }
+ Future<void> addSlot()async{
+  if(!await requireAccount())return;
+  final now=DateTime.now();
+  final date=await showDatePicker(context:context,initialDate:now,firstDate:DateTime(now.year,now.month,now.day),lastDate:now.add(const Duration(days:365)));
+  if(date==null||!mounted)return;
+  final tm=await showTimePicker(context:context,initialTime:const TimeOfDay(hour:9,minute:0));
+  if(tm==null||!mounted)return;
+  final duration=await showDialog<int>(context:context,builder:(ctx)=>SimpleDialog(title:const Text('Duration'),children:[for(final n in [15,30,45,60,90,120,180])SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,n),child:Text(n.toString()+' minutes'))]));
+  if(duration==null||!mounted)return;
+  final start=DateTime(date.year,date.month,date.day,tm.hour,tm.minute).toIso8601String();
+  final ok=await run(()async{await api.call('/owner/slots',body:{'start':start,'duration':duration});notify('Availability saved (IST)');});
+  if(ok)await load();
+ }
+ Future<void> editProduct([Json? p])async{
+  if(!await requireAccount())return;
+  final initial=<String,dynamic>{...?p,if(p!=null)'price':(p['price'] as num)~/100};
+  final d=await form(p==null?'Add product':'Edit product',[
+   const FieldSpec('name','Product name'),const FieldSpec('description','Description'),const FieldSpec('contents','Contents'),const FieldSpec('price','Price (whole rupees)',keyboard:TextInputType.number),const FieldSpec('stock','Stock quantity',keyboard:TextInputType.number),
+  ],initial:initial,button:'Save product');
+  if(d==null||!mounted)return;
+  final ok=await run(()async{await api.call('/admin/products',body:{...d,if(p!=null)'id':p['id'],'art':p?['art']??'puja','active':true});});
+  if(ok)await load();
+ }
+ Future<void> editProfile()async{
+  if(!await requireAccount())return;
+  try{
+   final p=object(await api.call('/owner/profile'));if(!mounted)return;
+   final d=await form('Business profile',[const FieldSpec('name','Display name'),const FieldSpec('city','Service area'),const FieldSpec('specialty','Ceremonies (separated by commas)'),const FieldSpec('bio','About your services'),const FieldSpec('price','Base appointment fee (rupees)'),const FieldSpec('phone','Contact phone')],initial:{...p,'price':(p['price'] as num)~/100},button:'Save profile');
+   if(d==null||!mounted)return;
+   final ok=await run(()async{await api.call('/owner/profile',body:{...d,'public_call':p['public_call']==1||p['public_call']==true});});
+   if(ok)await load();
+  }catch(e){notify(e.toString());}
+ }
+ Future<void> paymentSettings()async{
+  if(!await requireAccount())return;
+  try{
+   final p=object(await api.call('/admin/payment-settings'));if(!mounted)return;
+   final d=await form('Payment settings',[
+    const FieldSpec('gateway_key','Razorpay Key ID'),const FieldSpec('upi_id','Merchant UPI ID'),const FieldSpec('merchant_name','Merchant name'),const FieldSpec('advance_percent','Advance percentage'),
+   ],initial:p,button:'Save settings');
+   if(d==null||!mounted)return;
+   final ok=await run(()async{await api.call('/admin/payment-settings',body:{...d,'allow_offline':p['allow_offline']==1||p['allow_offline']==true});});
+   if(ok){notify('Settings saved. Live gateway requires private server credentials.');await load();}
+  }catch(e){notify(e.toString());}
+ }
+ Future<void> startChat()async{
+  if(!await requireAccount())return;
+  if(pandits.isEmpty){notify('No registered Pandit available.');return;}
+  try{final r=object(await api.call('/chat/start',body:{'pandit_id':pandits.first['id']}));if(!mounted)return;await openChat({'id':r['id'],'name':ownerName});await load();}
+  catch(e){notify(e.toString());}
+ }
+ Future<void> openChat(Json c)async{
+  if(!await requireAccount())return;
+  await Navigator.push<void>(context,MaterialPageRoute(builder:(_)=>ChatPage(api:api,chat:c)));
+  if(mounted)await load();
+ }
+ Future<void> callOwner()async{
+  final p=str(site['phone']);
+  if(p.isEmpty){notify('No public contact number has been published.');return;}
+  try{if(!await launchUrl(Uri(scheme:'tel',path:p)))notify('No phone app is available.');}catch(_){notify('Could not open calling app.');}
+ }
+ Future<void> checkUpdate()async{
+  try{
+   final v=object(await api.call('/app-version?audience='+(ownerApp?'pandit':'customer')));
+   final u=Uri.tryParse(str(v['store_url']));
+   if(v['native_version_code'] is num&&v['native_version_code']>3&&u!=null&&u.scheme=='https'&&(u.host=='uptodown.com'||u.host.endsWith('.uptodown.com')||u.host=='play.google.com')){await launchUrl(u,mode:LaunchMode.externalApplication);}
+   else{notify('No newer published native version is configured.');}
+  }catch(e){notify('Could not check for updates.');}
+ }
+ List<Widget> customerHome(){
+  final names=serviceNames();
+  return [
+   DevotionalHero(admin:false,name:ownerName,action:()=>book()),
+   const SizedBox(height:11),
+   Row(children:[QuickTile('Book puja',Icons.calendar_today,()=>book()),QuickTile('Puja essentials',Icons.card_giftcard,()=>go(2)),QuickTile('Chat with Pandit',Icons.headset_mic_outlined,()=>go(3)),QuickTile('Call now',Icons.call_outlined,callOwner)]),
+   SectionTitle('Puja services',action:'View all',onTap:()=>book()),
+   if(names.isEmpty)const EmptyPanel('No services have been published yet.'),
+   if(names.isNotEmpty)SingleChildScrollView(scrollDirection:Axis.horizontal,child:Row(children:[for(final n in names)SizedBox(width:158,child:PhotoCard(name:n,description:'Personal ceremony appointment',price:money(pandits.first['price']),art:serviceArt(n),button:'Book now',action:()=>book(n)))])),
+   const SizedBox(height:15),ShopBanner(onTap:()=>go(2)),
+   SectionTitle('Puja essentials',action:'View all',onTap:()=>go(2)),
+   if(products.isEmpty)const EmptyPanel('No products have been published yet.'),
+   for(final p in products.take(3))productTile(p),
+  ];
+ }
+ List<Widget> ownerHome(){
+  final today=DateTime.now().toUtc().add(const Duration(hours:5,minutes:30)).toIso8601String().substring(0,10);
+  final todays=orders.where((o)=>o['kind']=='appointment'&&day(o['start'])==today).toList();
+  return [
+   DevotionalHero(admin:true,name:signedIn?str(user['name'],'Pandit Ji'):'Pandit Ji',action:addSlot),
+   const SizedBox(height:10),
+   if(!signedIn)const EmptyPanel('Sign in or verify your identity to activate your private workspace.',icon:Icons.lock_outline),
+   Row(children:[MetricCard('Today’s appointments',signedIn?todays.length.toString():'—',Icons.calendar_month,const Color(0xffffecd0)),MetricCard('Verified earnings · all time',signedIn?money(metrics['paid']):'—',Icons.payments_outlined,const Color(0xffffe3b5))]),
+   Row(children:[MetricCard('Confirmed bookings',signedIn?str(metrics['bookings'],'0'):'—',Icons.event_available,const Color(0xfff4eefb)),MetricCard('Customers',signedIn?customers.length.toString():'—',Icons.people_outline,const Color(0xffedf7ed))]),
+   const SectionTitle('Quick actions'),
+   Row(children:[QuickTile('Availability',Icons.event_available,addSlot),QuickTile('Products',Icons.inventory_2_outlined,()=>go(2)),QuickTile('Bookings',Icons.calendar_today,()=>go(1)),QuickTile('Settings',Icons.settings_outlined,()=>go(4))]),
+   const SectionTitle('Appointment calendar'),
+   Card(color:Colors.white,child:CalendarDatePicker(initialDate:DateTime.now(),firstDate:DateTime.now().subtract(const Duration(days:365)),lastDate:DateTime.now().add(const Duration(days:365)),onDateChanged:(d){final key=d.toIso8601String().substring(0,10);notify(slots.where((s)=>day(s['start'])==key).length.toString()+' scheduled slots');})),
+   SectionTitle('Today’s bookings',action:'View all',onTap:()=>go(1)),
+   if(todays.isEmpty)const EmptyPanel('No appointments to display.'),
+   for(final o in todays)orderTile(o),
+   SectionTitle('Recent customers',action:'View all',onTap:()=>go(3)),
+   if(customers.isEmpty)const EmptyPanel('No customer records to display.'),
+   for(final u in customers.take(3))ListTile(leading:const CircleAvatar(child:Icon(Icons.person_outline)),title:Text(str(u['name'])),subtitle:Text(str(u['email']))),
+  ];
+ }
+ Widget productTile(Json p)=>Card(color:Colors.white,child:ListTile(leading:ClipRRect(borderRadius:BorderRadius.circular(8),child:Image.asset(photoAsset(p['art']),width:62,height:62,fit:BoxFit.cover)),title:Text(str(p['name'])),subtitle:Text(money(p['price'])+' · '+str(p['stock'])+' in stock\nRepresentative ritual photograph'),trailing:TextButton(onPressed:ownerApp?()=>editProduct(p):(p['stock'] is num&&p['stock']>0?()=>buy(p):null),child:Text(ownerApp?'Edit':'Order'))));
+ List<Widget> pages(){
+  if(tab==0)return ownerApp?ownerHome():customerHome();
+  if(tab==1)return [
+   SectionTitle(ownerApp?'Bookings & availability':'My bookings'),
+   if(ownerApp)FilledButton.icon(onPressed:addSlot,icon:const Icon(Icons.add),label:const Text('Add availability')),
+   if(!signedIn)const EmptyPanel('Sign in to view your bookings.'),
+   if(signedIn&&orders.isEmpty)const EmptyPanel('No bookings yet.'),
+   for(final o in orders)orderTile(o,trailing:!ownerApp&&o['balance'] is num&&o['balance']>0&&['confirmed','pending'].contains(o['status'])?TextButton(onPressed:()=>payBalance(o),child:const Text('Pay balance')):null),
+   if(ownerApp)...[const SectionTitle('Availability'),if(slots.isEmpty)const EmptyPanel('No appointment slots have been added.'),for(final s in slots)Card(child:ListTile(title:Text(stamp(s['start'])),subtitle:Text(s['reserved_by']==null?'Available':'Reserved'),trailing:s['reserved_by']==null?IconButton(icon:const Icon(Icons.delete_outline),onPressed:()async{if(!allowLive())return;final ok=await run(()async{await api.call('/owner/slots/'+Uri.encodeComponent(str(s['id'])),method:'DELETE');});if(ok)await load();}):null))]
+  ];
+  if(tab==2){
+   final ps=ownerApp?records(admin['products']):products;
+   return [const SectionTitle('Puja essentials'),if(ownerApp)FilledButton.icon(onPressed:()=>editProduct(),icon:const Icon(Icons.add),label:const Text('Add product')),if(ps.isEmpty)const EmptyPanel('No products have been published.'),for(final p in ps)productTile(p)];
+  }
+  if(tab==3)return [
+   if(ownerApp)...[const SectionTitle('Customers'),if(customers.isEmpty)const EmptyPanel('No customers yet.'),for(final u in customers)Card(child:ListTile(title:Text(str(u['name'])),subtitle:Text(str(u['email']))))],
+   const SectionTitle('Messages'),if(!ownerApp)FilledButton(onPressed:startChat,child:const Text('Start conversation')),
+   if(chats.isEmpty)const EmptyPanel('No conversations yet.'),
+   for(final c in chats)Card(child:ListTile(leading:const Icon(Icons.chat_bubble_outline),title:Text(str(c['name'])),subtitle:Text(str(c['latest'],'No messages yet')),onTap:()=>openChat(c))),
+  ];
+  return [
+   SectionTitle(ownerApp?'Account & settings':'My account'),
+   if(!signedIn)...[FilledButton(onPressed:()=>auth(false),child:const Text('Sign in')),OutlinedButton(onPressed:()=>auth(true),child:Text(ownerApp?'Register & verify PAN / identity':'Create account'))]
+   else...[Card(child:ListTile(leading:const CircleAvatar(child:Icon(Icons.person_outline)),title:Text(str(user['name'])),subtitle:Text(str(user['email'])))),if(ownerApp)...[
+    ListTile(leading:const Icon(Icons.edit_outlined),title:const Text('Business profile'),onTap:editProfile),
+    ListTile(leading:const Icon(Icons.account_balance_wallet_outlined),title:const Text('Payment settings'),onTap:paymentSettings),
+    const SectionTitle('Notification delivery'),
+    if(records(admin['notifications']).isEmpty)const EmptyPanel('No notification records.'),
+    for(final n in records(admin['notifications']).take(20))ListTile(title:Text(str(n['channel'])),subtitle:Text(str(n['status']))),
+   ],OutlinedButton(onPressed:logout,child:const Text('Sign out'))],
+   ListTile(leading:const Icon(Icons.system_update_alt),title:const Text('Check app updates'),onTap:checkUpdate),
+   ExpansionTile(title:const Text('Photography credits'),children:[FutureBuilder<String>(future:DefaultAssetBundle.of(context).loadString('assets/photos/CREDITS.txt'),builder:(ctx,s)=>Padding(padding:const EdgeInsets.all(14),child:SelectableText(s.data??'Loading credits…')))]),
+  ];
+ }
+ @override Widget build(BuildContext context)=>Scaffold(
+  appBar:AppBar(backgroundColor:ownerApp?brown:ivory,foregroundColor:ownerApp?Colors.white:maroon,leading:IconButton(icon:const Icon(Icons.menu),onPressed:()=>go(4)),title:Row(children:[const Icon(Icons.local_florist,color:Color(0xffdc942c),size:31),const SizedBox(width:8),Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text('Vedora',style:TextStyle(color:ownerApp?Colors.white:maroon,fontFamily:'serif',fontWeight:FontWeight.bold,fontSize:24)),Text(ownerApp?'Pandit Ji Admin':ownerName,overflow:TextOverflow.ellipsis,style:TextStyle(color:ownerApp?Colors.white70:brown,fontSize:11))]))]),actions:[IconButton(tooltip:'Account',icon:const Icon(Icons.person_outline),onPressed:()=>go(4))]),
+  body:RefreshIndicator(onRefresh:load,child:ListView(physics:const AlwaysScrollableScrollPhysics(),padding:const EdgeInsets.all(12),children:[
+   if(!loaded||busy)const LinearProgressIndicator(),
+   if(loaded&&preview)const Padding(padding:EdgeInsets.symmetric(vertical:6),child:Text('Read-only preview · Production activation pending',style:TextStyle(fontSize:11,color:maroon))),
+   Text(live?'Live connection active':'Reconnecting · periodic refresh',style:const TextStyle(fontSize:10,color:Color(0xff74665a))),
+   if(error.isNotEmpty)EmptyPanel(error,icon:Icons.error_outline),
+   ...pages(),
+  ])),
+  bottomNavigationBar:NavigationBar(backgroundColor:ownerApp?brown:ivory,indicatorColor:const Color(0xffffe1b0),labelTextStyle:WidgetStateProperty.all(TextStyle(fontSize:10,color:ownerApp?Colors.white:maroon)),selectedIndex:tab,onDestinationSelected:go,destinations:[
+   NavigationDestination(icon:Icon(Icons.home_outlined,color:ownerApp?Colors.white:maroon),label:ownerApp?'Dashboard':'Home'),
+   NavigationDestination(icon:Icon(Icons.calendar_month,color:ownerApp?Colors.white:maroon),label:'Bookings'),
+   NavigationDestination(icon:Icon(Icons.inventory_2_outlined,color:ownerApp?Colors.white:maroon),label:ownerApp?'Services':'Products'),
+   NavigationDestination(icon:Icon(ownerApp?Icons.people_outline:Icons.chat_bubble_outline,color:ownerApp?Colors.white:maroon),label:ownerApp?'Customers':'Chat'),
+   NavigationDestination(icon:Icon(Icons.person_outline,color:ownerApp?Colors.white:maroon),label:ownerApp?'Settings':'Account'),
+  ]));
+}
+
+class ChatPage extends StatefulWidget{
+ final Api api;final Json chat;
+ const ChatPage({super.key,required this.api,required this.chat});
+ @override State<ChatPage> createState()=>_ChatPageState();
+}
+class _ChatPageState extends State<ChatPage>{
+ final controller=TextEditingController();List<Json> messages=[];String error='';bool sending=false,loading=false,disposed=false;late final LiveFeed feed;
+ String get path=>'/chats/'+Uri.encodeComponent(str(widget.chat['id']));
+ @override void initState(){super.initState();feed=LiveFeed(widget.api,refresh,(_){ });refresh();feed.start();}
+ @override void dispose(){disposed=true;feed.stop();controller.dispose();super.dispose();}
+ Future<void> refresh()async{if(loading||disposed)return;loading=true;try{final r=records(await widget.api.call(path));if(mounted)setState(()=>messages=r);}catch(e){if(mounted)setState(()=>error=e.toString());}finally{loading=false;}}
+ Future<void> send()async{if(sending||controller.text.trim().isEmpty)return;setState(()=>sending=true);try{await widget.api.call(path,body:{'body':controller.text.trim()});controller.clear();await refresh();}catch(e){if(mounted)setState(()=>error=e.toString());}finally{if(mounted)setState(()=>sending=false);}}
+ @override Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:Text(str(widget.chat['name'],'Conversation'))),body:SafeArea(child:Column(children:[if(error.isNotEmpty)Text(error),Expanded(child:ListView(padding:const EdgeInsets.all(12),children:[if(messages.isEmpty)const EmptyPanel('No messages yet.'),for(final m in messages)Align(alignment:m['mine']==true||m['mine']==1?Alignment.centerRight:Alignment.centerLeft,child:Card(color:m['mine']==true||m['mine']==1?const Color(0xffffe4bc):Colors.white,child:Padding(padding:const EdgeInsets.all(12),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text(str(m['body'])),Text(stamp(m['created']),style:const TextStyle(fontSize:10))]))))])),Padding(padding:const EdgeInsets.all(10),child:Row(children:[Expanded(child:TextField(controller:controller,maxLength:2000,decoration:const InputDecoration(hintText:'Write a message'))),IconButton(onPressed:sending?null:send,icon:const Icon(Icons.send))]))])));
 }
