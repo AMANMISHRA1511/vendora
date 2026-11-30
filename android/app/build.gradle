@@ -1,0 +1,51 @@
+plugins { id 'com.android.application' }
+
+def server = providers.gradleProperty('VEDORA_URL').orElse(providers.environmentVariable('VEDORA_URL')).orElse('').get()
+if (!server) throw new GradleException('Set VEDORA_URL to the deployed Vedora HTTPS origin, e.g. -PVEDORA_URL=https://your-host.example')
+def uri = new URI(server)
+if (uri.scheme != 'https' || !uri.host || uri.userInfo || uri.query || uri.fragment || !(uri.path in ['', '/']) || uri.port != -1) {
+    throw new GradleException('VEDORA_URL must be a bare HTTPS origin (no path, credentials, query, fragment or custom port).')
+}
+def origin = 'https://' + uri.host
+
+def ksPath = System.getenv('VEDORA_KEYSTORE_PATH')
+def ksPassword = System.getenv('VEDORA_KEYSTORE_PASSWORD')
+def keyAliasValue = System.getenv('VEDORA_KEY_ALIAS')
+def keyPassword = System.getenv('VEDORA_KEY_PASSWORD')
+def hasSigning = [ksPath, ksPassword, keyAliasValue, keyPassword].every { it }
+if ([ksPath, ksPassword, keyAliasValue, keyPassword].any { it } && !hasSigning) {
+    throw new GradleException('Provide all four signing variables or none.')
+}
+android {
+    namespace 'in.vedora.app'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'in.vedora.app'
+        minSdk 23
+        targetSdk 35
+        versionCode 1
+        versionName '1.0.0'
+        buildConfigField 'String', 'SERVER_ORIGIN', '"' + origin + '"'
+    }
+    buildFeatures { buildConfig true }
+    if (hasSigning) {
+        signingConfigs {
+            release {
+                storeFile file(ksPath)
+                storePassword ksPassword
+                keyAlias keyAliasValue
+                keyPassword keyPassword
+            }
+        }
+    }
+    buildTypes {
+        release {
+            if (hasSigning) signingConfig signingConfigs.release
+            minifyEnabled false
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}

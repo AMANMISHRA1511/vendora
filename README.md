@@ -1,14 +1,18 @@
 # Vedora — Puja & Pandit Booking
 
-Android application and shared FastAPI backend release preparation.
+The repository name is vendora; the product name is Vedora. Android package: in.vedora.app.
 
-The application scope is customer/Pandit registration, appointment availability and transactional slot locking, puja-box inventory and orders, admin management, verified full/advance/balance payments, and server-side WhatsApp/SMS notifications. The Android package ID in the existing source project is `in.vedora.app`.
+## Release status
+This is Android release preparation. The Android client requires a real HTTPS deployment of the existing shared FastAPI backend and cannot work independently. Backend source transfer, production hosting, signing, payment and messaging configuration, device testing and store review remain outstanding. Do not publish the debug APK or unsigned release outputs.
 
-**Release status:** This repository is being initialized. A compiled APK, production backend, live payment/messaging credentials and store submission are not yet available. Do not treat this as a deployed app.
+## Build
+Use JDK 17, Gradle 8.9, Android SDK 35, build tools 35.0.0. From the android folder run:
+```
+gradle -PVEDORA_URL=https://YOUR-HOST :app:assembleDebug
+```
+Provide the real HTTPS origin. Use your own securely stored release keystore to sign release builds. Never commit payment secrets, .env files, database files, passwords or signing keys.
 
-## Security and deployment
+## Planned application scope
+Customer and Pandit registration, available appointment slots with server-side transactional locking, puja boxes and stock, admin panel, verified full/advance/balance payments, UPI and QR, chat/call, and server-side WhatsApp/SMS notifications. The shared backend must be deployed securely with a persistent database, demo mode disabled and unique admin credentials.
 
-- Do not commit .env files, payment credentials, customer data, database files or signing keys.
-- Use a persistent shared database, HTTPS and unique administrator credentials; disable demo mode before public deployment.
-- Android builds need a verified HTTPS backend URL and the developer's private release signing key. Test payments, slot locking, inventory, and Android installation before distribution.
-- Uptodown submission requires a working, tested release build and developer account access.
+Uptodown submission is pending. Test the application on Android devices before submission.

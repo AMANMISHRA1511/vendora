@@ -1,0 +1,12 @@
+.env
+.env.*
+!.env.example
+*.sqlite*
+*.db
+*.jks
+*.keystore
+local.properties
+.gradle/
+**/build/
+__pycache__/
+.venv/
