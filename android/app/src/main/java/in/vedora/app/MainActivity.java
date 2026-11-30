@@ -55,13 +55,13 @@ public final class MainActivity extends Activity {
         offline.setPadding(36,36,36,36);
         offline.setBackgroundColor(Color.rgb(255,249,240));
         TextView title = new TextView(this);
-        title.setText("Vedora\nDevotion made simple");
+        title.setText(getString(R.string.app_name) + "\nPlease reconnect");
         title.setTextSize(25); title.setTextColor(Color.rgb(130,31,53)); title.setGravity(android.view.Gravity.CENTER);
         TextView message = new TextView(this);
         message.setText("We couldn't connect. Please check your internet connection and try again.");
         message.setGravity(android.view.Gravity.CENTER); message.setPadding(0,24,0,24);
         Button retry = new Button(this); retry.setText("Try again");
-        retry.setOnClickListener(v -> { offline.setVisibility(View.GONE); browser.loadUrl(ORIGIN + "/"); });
+        retry.setOnClickListener(v -> { offline.setVisibility(View.GONE); browser.loadUrl(ORIGIN + BuildConfig.START_PATH); });
         offline.addView(title); offline.addView(message); offline.addView(retry);
         root.addView(offline,new FrameLayout.LayoutParams(-1,-1)); offline.setVisibility(View.GONE);
         progress = new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
@@ -107,7 +107,7 @@ public final class MainActivity extends Activity {
                 return true;
             }
         });
-        if (state==null || browser.restoreState(state)==null) browser.loadUrl(ORIGIN + "/");
+        if (state==null || browser.restoreState(state)==null) browser.loadUrl(ORIGIN + BuildConfig.START_PATH);
     }
     private boolean isApp(Uri u) {
         return "https".equalsIgnoreCase(u.getScheme()) && origin.getHost().equalsIgnoreCase(u.getHost()) && (u.getPort()==-1 || u.getPort()==443) && u.getUserInfo()==null;

@@ -31,19 +31,30 @@ jobs:
       - name: Install Android SDK
         run: |
           sdkmanager --install "platforms;android-35" "build-tools;35.0.0"
-      - name: Compile staging APK
+      - name: Compile both staging APKs
         working-directory: android
-        run: gradle --no-daemon :app:assembleDebug
-      - name: Verify APK signing
+        run: gradle --no-daemon :app:assembleCustomerDebug :app:assemblePanditDebug
+      - name: Verify both APK signatures and checksums
         run: |
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs android/app/build/outputs/apk/debug/app-debug.apk
-          cp android/app/build/outputs/apk/debug/app-debug.apk Vedora-staging-test.apk
-          sha256sum Vedora-staging-test.apk > Vedora-staging-test.apk.sha256
+          for variant in customer pandit; do
+            apk="android/app/build/outputs/apk/$variant/debug/app-$variant-debug.apk"
+            "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$apk"
+            cp "$apk" "Vedora-$variant-staging.apk"
+            sha256sum "Vedora-$variant-staging.apk" > "Vedora-$variant-staging.apk.sha256"
+          done
       - uses: actions/upload-artifact@v4
         with:
-          name: vedora-staging-test-apk
+          name: vedora-customer-staging-apk
           path: |
-            Vedora-staging-test.apk
-            Vedora-staging-test.apk.sha256
+            Vedora-customer-staging.apk
+            Vedora-customer-staging.apk.sha256
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vedora-pandit-staging-apk
+          path: |
+            Vedora-pandit-staging.apk
+            Vedora-pandit-staging.apk.sha256
+          if-no-files-found: error
+          retention-days: 14

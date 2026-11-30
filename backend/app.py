@@ -84,6 +84,7 @@ def init_db():
     c=connect(); c.execute('PRAGMA journal_mode=WAL')
     c.executescript('''
     CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY,name TEXT NOT NULL,email TEXT UNIQUE COLLATE NOCASE NOT NULL,phone TEXT NOT NULL,pw TEXT NOT NULL,role TEXT NOT NULL CHECK(role IN ('customer','pandit','admin')),city TEXT NOT NULL DEFAULT '',specialty TEXT NOT NULL DEFAULT '',bio TEXT NOT NULL DEFAULT '',price INTEGER NOT NULL DEFAULT 0,public_call INTEGER NOT NULL DEFAULT 0,notify INTEGER NOT NULL DEFAULT 0,active INTEGER NOT NULL DEFAULT 1,demo INTEGER NOT NULL DEFAULT 0,created INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS site_profile(id INTEGER PRIMARY KEY CHECK(id=1),photo TEXT NOT NULL DEFAULT '');
     CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),expires INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS slots(id TEXT PRIMARY KEY,pandit_id TEXT NOT NULL REFERENCES users(id),start INTEGER NOT NULL,end INTEGER NOT NULL,reserved_by TEXT,UNIQUE(pandit_id,start),CHECK(end>start));
     CREATE TABLE IF NOT EXISTS products(id TEXT PRIMARY KEY,name TEXT NOT NULL,description TEXT NOT NULL,contents TEXT NOT NULL,price INTEGER NOT NULL CHECK(price>=0),stock INTEGER NOT NULL CHECK(stock>=0),art TEXT NOT NULL DEFAULT 'puja',active INTEGER NOT NULL DEFAULT 1);
@@ -104,10 +105,13 @@ def init_db():
         c.execute('INSERT OR IGNORE INTO payment_settings(id,gateway_key,allow_offline) VALUES(1,?,?)',(env('RAZORPAY_KEY_ID'),int(DEMO)))
         if DEMO and not one(c,'SELECT id FROM users WHERE role="admin"'):
             add_user(c,'admin-demo','Vedora Admin','admin@vedora.demo','+910000000001','VedoraAdmin123!','admin',demo=1)
+        c.execute('INSERT OR IGNORE INTO site_profile(id) VALUES(1)')
         if not DEMO and not one(c,'SELECT id FROM users WHERE role="admin"'):
             email,pw=env('ADMIN_EMAIL'),env('ADMIN_PASSWORD')
-            if not email or len(pw)<12: raise RuntimeError('Set ADMIN_EMAIL and ADMIN_PASSWORD (12+ characters) with DEMO_MODE=0.')
-            add_user(c,uid(),'Vedora Admin',email,env('ADMIN_PHONE') or '+910000000001',pw,'admin')
+            if email and len(pw)>=12:
+                add_user(c,uid(),env('OWNER_NAME') or 'Pandit Ji',email,env('ADMIN_PHONE') or '+910000000001',pw,'admin')
+            elif len(env('OWNER_SETUP_TOKEN'))<32:
+                raise RuntimeError('Configure a private OWNER_SETUP_TOKEN (32+ characters) or administrator credentials.')
         if not DEMO and one(c,'SELECT id FROM users WHERE demo=1'):
             raise RuntimeError('Use a fresh database for production; demo records are present.')
         if DEMO and not one(c,'SELECT id FROM users WHERE id="pandit-demo"'):
@@ -139,6 +143,10 @@ def login_response(c,r):
     c.execute('DELETE FROM sessions WHERE expires<=?',(now(),))
     c.execute('INSERT INTO sessions VALUES(?,?,?)',(hashlib.sha256(token.encode()).hexdigest(),r['id'],now()+7*86400))
     res=JSONResponse({'user':public_user(r)}); res.set_cookie('vedora_session',token,max_age=7*86400,httponly=True,secure=SECURE_COOKIE,samesite='strict',path='/'); return res
+
+def site_owner(c):
+    if DEMO: return one(c,'SELECT * FROM users WHERE id="pandit-demo" AND active=1')
+    return one(c,'SELECT * FROM users WHERE role="admin" AND active=1 ORDER BY created LIMIT 1')
 
 def settings(c): return dict(one(c,'SELECT * FROM payment_settings WHERE id=1'))
 def online_enabled(cfg=None):
@@ -317,7 +325,7 @@ def register(data:dict):
     if STAGING:
         if not re.fullmatch(r'[a-zA-Z0-9._-]{1,60}@example\.test', str(data.get('email',''))): fail(400, 'Staging only: use a fictional email ending @example.test.')
         data={**data, 'name': 'Test Pandit' if role=='pandit' else 'Test Customer', 'phone': '+910000000004', 'notify':False, 'public_call':False, 'city':'Mumbai (test)', 'specialty':'Sample puja', 'bio':'Sample test profile.'}
-    if role not in ('customer','pandit'):fail(400,'Invalid account type.')
+    if role!='customer':fail(403,'Only customer accounts can register on this site. Pandit owners use the separate owner application.')
     name=field(data,'name',2,80);email=field(data,'email',5,150).lower();pw=field(data,'password',8,128);mobile=phone(data.get('phone'))
     if not re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+',email):fail(400,'Enter a valid email.')
     city=field(data,'city',2,100) if role=='pandit' else '';specialty=field(data,'specialty',2,160) if role=='pandit' else ''
@@ -344,11 +352,15 @@ def logout(req:Request):
 def pandits():
     with transaction(True) as c:
         expire(c)
-        return rows(c,'SELECT u.id,u.name,u.city,u.specialty,u.bio,u.price,u.demo,CASE WHEN u.public_call=1 THEN u.phone ELSE NULL END AS phone,(SELECT count(*) FROM slots s WHERE s.pandit_id=u.id AND s.start>? AND s.reserved_by IS NULL) AS free_slots FROM users u WHERE u.role="pandit" AND u.active=1 ORDER BY u.demo,u.created DESC',(now(),))
+        owner=site_owner(c)
+        if not owner:return []
+        return rows(c,'SELECT u.id,u.name,u.city,u.specialty,u.bio,u.price,u.demo,CASE WHEN u.public_call=1 THEN u.phone ELSE NULL END AS phone,(SELECT count(*) FROM slots s WHERE s.pandit_id=u.id AND s.start>? AND s.reserved_by IS NULL) AS free_slots FROM users u WHERE u.id=? AND u.active=1',(now(),owner['id']))
 @app.get('/api/pandits/{id}/slots')
 def slots(id:str):
     with transaction(True) as c:
         expire(c)
+        owner=site_owner(c)
+        if not owner or owner['id']!=id:fail(404,'Service not available.')
         return rows(c,'SELECT s.id,s.start,s.end FROM slots s JOIN users u ON u.id=s.pandit_id WHERE s.pandit_id=? AND s.start>? AND s.reserved_by IS NULL AND u.active=1 ORDER BY s.start',(id,now()))
 @app.get('/api/products')
 def products():
@@ -393,7 +405,8 @@ def create_order(req:Request,data:dict):
         if kind=='appointment':
             slot_id=field(data,'slot_id',1,64)
             s=one(c,'SELECT s.*,u.price,u.active FROM slots s JOIN users u ON u.id=s.pandit_id WHERE s.id=? AND s.start>?',(slot_id,created))
-            if not s or s['reserved_by'] or not s['active']:fail(409,'This slot is no longer available. Choose another time.')
+            owner=site_owner(c)
+            if not s or not owner or s['pandit_id']!=owner['id'] or s['reserved_by'] or not s['active']:fail(409,'This slot is no longer available. Choose another time.')
             total=s['price'];hold_until=min(hold_until,s['start']);c.execute('UPDATE slots SET reserved_by=? WHERE id=? AND reserved_by IS NULL',(id,slot_id))
         else:
             address=field(data,'address',10,500);raw=data.get('items')
@@ -475,16 +488,21 @@ async def razorpay_webhook(req:Request):
 def chat_start(req:Request,data:dict):
     pid=field(data,'pandit_id',1,64)
     with transaction(True) as c:
-        u=me(req,c,('customer',));p=one(c,'SELECT id FROM users WHERE id=? AND role="pandit" AND active=1',(pid,))
+        u=me(req,c,('customer',));p=site_owner(c)
+        if p and p['id']!=pid:p=None
         if not p:fail(404,'Pandit not available.')
         c.execute('INSERT OR IGNORE INTO chats VALUES(?,?,?,?)',(uid(),u['id'],pid,now()));return {'id':one(c,'SELECT id FROM chats WHERE customer_id=? AND pandit_id=?',(u['id'],pid))['id']}
 @app.get('/api/chats')
 def chats(req:Request):
     with transaction() as c:
-        u=me(req,c,('customer','pandit'))
+        u=me(req,c,('customer','pandit','admin'))
+        if u['role']=='admin' and site_owner(c):u=site_owner(c)
         return rows(c,'SELECT ch.id,CASE WHEN ch.customer_id=? THEN p.name ELSE cu.name END AS name,(SELECT body FROM messages m WHERE m.chat_id=ch.id ORDER BY created DESC,rowid DESC LIMIT 1) AS latest FROM chats ch JOIN users cu ON cu.id=ch.customer_id JOIN users p ON p.id=ch.pandit_id WHERE ch.customer_id=? OR ch.pandit_id=? ORDER BY ch.created DESC',(u['id'],u['id'],u['id']))
 def chat_access(c,req,id):
-    u=me(req,c,('customer','pandit'))
+    u=me(req,c,('customer','pandit','admin'))
+    owner=site_owner(c)
+    if u['role']=='admin' and owner and owner['id']!=u['id']:
+        u=owner
     if not one(c,'SELECT id FROM chats WHERE id=? AND (customer_id=? OR pandit_id=?)',(id,u['id'],u['id'])):fail(404,'Conversation not found.')
     return u
 @app.get('/api/chats/{id}')
@@ -568,6 +586,125 @@ def toggle_user(req:Request,id:str,data:dict):
 def retry(req:Request,id:str):
     with transaction(True) as c:
         me(req,c,('admin',));c.execute('UPDATE outbox SET status="pending",next_attempt=?,attempts=0 WHERE id=? AND status="failed"',(now(),id));return {'ok':True}
+
+
+@app.get('/api/site')
+def public_site():
+    with transaction() as c:
+        u=site_owner(c)
+        if not u:return {'ready':False,'name':'Vedora'}
+        profile=one(c,'SELECT photo FROM site_profile WHERE id=1')
+        return {'ready':True,'name':u['name'],'city':u['city'],'specialty':u['specialty'],'bio':u['bio'],'photo':bool(profile and profile['photo']),'phone':u['phone'] if u['public_call'] else ''}
+
+@app.get('/api/site/photo')
+def public_photo():
+    from fastapi.responses import Response
+    with transaction() as c:
+        r=one(c,'SELECT photo FROM site_profile WHERE id=1')
+        if not r or not r['photo']:fail(404,'No profile photo')
+        return Response(base64.b64decode(r['photo']),media_type='image/jpeg',headers={'Cache-Control':'no-store'})
+
+@app.get('/api/owner/setup')
+def owner_setup():
+    with transaction() as c:
+        return {'available':not DEMO and not one(c,'SELECT id FROM users WHERE role="admin"') and len(env('OWNER_SETUP_TOKEN'))>=32}
+
+@app.post('/api/owner/register')
+def owner_register(data:dict):
+    token=env('OWNER_SETUP_TOKEN')
+    if DEMO or len(token)<32 or not hmac.compare_digest(str(data.get('setup_token','')),token):fail(403,'Owner registration requires a private setup invitation.')
+    name=field(data,'name',2,80);email=field(data,'email',5,150).lower();pw=field(data,'password',12,128);mobile=phone(data.get('phone'))
+    if not re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+',email):fail(400,'Enter a valid email address.')
+    city=field(data,'city',2,100);specialty=field(data,'specialty',2,160);price=money(data.get('price',0))*100
+    if not 100<=price<=10000000:fail(400,'Invalid appointment fee.')
+    with transaction(True) as c:
+        if one(c,'SELECT id FROM users WHERE role="admin"'):fail(409,'This private site already has an owner.')
+        id=uid();add_user(c,id,name,email,mobile,pw,'admin',city,specialty,'',price)
+        return login_response(c,one(c,'SELECT * FROM users WHERE id=?',(id,)))
+
+@app.post('/api/owner/login')
+def owner_login(data:dict):
+    email=field(data,'email',3,150).lower();pw=field(data,'password',1,128)
+    with transaction(True) as c:
+        r=one(c,'SELECT * FROM users WHERE email=? AND role="admin" AND active=1',(email,))
+        if not r or not password_ok(pw,r['pw']):fail(401,'Incorrect owner email or password.')
+        return login_response(c,r)
+
+@app.post('/api/customer/login')
+def customer_login(data:dict):
+    email=field(data,'email',3,150).lower();pw=field(data,'password',1,128)
+    with transaction(True) as c:
+        r=one(c,'SELECT * FROM users WHERE email=? AND role="customer" AND active=1',(email,))
+        if not r or not password_ok(pw,r['pw']):fail(401,'Incorrect customer email or password.')
+        return login_response(c,r)
+
+def owner_account(req,c):
+    me(req,c,('admin',))
+    owner=site_owner(c)
+    if not owner:fail(409,'Owner profile is not ready.')
+    return owner
+
+@app.get('/api/owner/profile')
+def owner_profile(req:Request):
+    with transaction() as c:
+        u=owner_account(req,c);r=one(c,'SELECT photo FROM site_profile WHERE id=1')
+        return {**{k:u[k] for k in ('name','city','specialty','bio','price','phone','public_call')},'photo':bool(r and r['photo'])}
+
+@app.post('/api/owner/profile')
+def owner_update(req:Request,data:dict):
+    name=field(data,'name',2,80);city=field(data,'city',2,100);specialty=field(data,'specialty',2,160);price=money(data.get('price'))*100
+    if not 100<=price<=10000000:fail(400,'Invalid appointment fee.')
+    with transaction(True) as c:
+        u=owner_account(req,c)
+        mobile=u['phone'] if STAGING else phone(data.get('phone'))
+        if STAGING and any(len(str(data.get(k,'')))>160 for k in ('name','city','specialty')):fail(400,'Invalid preview details.')
+        c.execute('UPDATE users SET name=?,city=?,specialty=?,bio=?,price=?,phone=?,public_call=? WHERE id=?',(name,city,specialty,str(data.get('bio',''))[:500],price,mobile,int(not STAGING and data.get('public_call') is True),u['id']))
+        if data.get('remove_photo') is True:c.execute('UPDATE site_profile SET photo=? WHERE id=1',('',))
+        if data.get('photo'):
+            if STAGING:fail(403,'Profile photo upload is disabled in the public preview.')
+            try:
+                encoded=str(data['photo'])
+                if len(encoded)>2700000:raise ValueError()
+                raw=base64.b64decode(encoded.split(',',1)[1],validate=True)
+                if len(raw)>2000000:raise ValueError()
+                im=Image.open(io.BytesIO(raw))
+                if im.format not in ('PNG','JPEG','WEBP') or im.width*im.height>16000000:raise ValueError()
+                im.thumbnail((1200,1200));out=io.BytesIO();im.convert('RGB').save(out,format='JPEG',quality=85)
+                c.execute('UPDATE site_profile SET photo=? WHERE id=1',(base64.b64encode(out.getvalue()).decode(),))
+            except (ValueError, OSError, IndexError):fail(400,'Use a PNG, JPEG or WebP image under 2 MB.')
+        return {'ok':True}
+
+@app.get('/api/owner/calendar')
+def owner_calendar(req:Request):
+    with transaction(True) as c:
+        u=owner_account(req,c);expire(c)
+        return rows(c,'SELECT s.*,o.status,u.name AS customer FROM slots s LEFT JOIN orders o ON o.id=s.reserved_by LEFT JOIN users u ON u.id=o.user_id WHERE s.pandit_id=? AND s.end>? ORDER BY s.start',(u['id'],now()-86400*7))
+
+@app.post('/api/owner/slots')
+def owner_add_slot(req:Request,data:dict):
+    try:
+        dt=datetime.fromisoformat(field(data,'start',16,40));dt=dt.replace(tzinfo=IST) if dt.tzinfo is None else dt
+        start=int(dt.timestamp());duration=money(data.get('duration',60))
+    except (ValueError,OverflowError):fail(400,'Invalid date and time.')
+    end=start+duration*60
+    if start<=now() or start>now()+366*86400 or duration not in (15,30,45,60,90,120,180):fail(400,'Select a future date and supported duration.')
+    with transaction(True) as c:
+        u=owner_account(req,c);expire(c)
+        if one(c,'SELECT id FROM slots WHERE pandit_id=? AND start<? AND end>?',(u['id'],end,start)):fail(409,'This time overlaps an existing slot.')
+        c.execute('INSERT INTO slots VALUES(?,?,?,?,NULL)',(uid(),u['id'],start,end))
+        return {'ok':True}
+
+@app.delete('/api/owner/slots/{id}')
+def owner_delete_slot(req:Request,id:str):
+    with transaction(True) as c:
+        u=owner_account(req,c);expire(c)
+        if not c.execute('DELETE FROM slots WHERE id=? AND pandit_id=? AND reserved_by IS NULL AND NOT EXISTS(SELECT 1 FROM orders WHERE slot_id=slots.id)',(id,u['id'])).rowcount:fail(409,'This slot is booked or has booking history.')
+        return {'ok':True}
+
+@app.get('/owner')
+def owner_page():
+    return FileResponse(ROOT/'static'/'owner.html',headers={'Cache-Control':'no-store'})
+
 
 @app.get('/healthz')
 def health():

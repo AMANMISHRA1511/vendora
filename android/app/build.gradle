@@ -27,6 +27,21 @@ android {
         versionName '1.0.0'
         buildConfigField 'String', 'SERVER_ORIGIN', '"' + origin + '"'
     }
+    flavorDimensions 'audience'
+    productFlavors {
+        customer {
+            dimension 'audience'
+            applicationId 'in.vedora.customer'
+            resValue 'string', 'app_name', 'Vedora Customer'
+            buildConfigField 'String', 'START_PATH', '"/"'
+        }
+        pandit {
+            dimension 'audience'
+            applicationId 'in.vedora.pandit'
+            resValue 'string', 'app_name', 'Vedora Pandit'
+            buildConfigField 'String', 'START_PATH', '"/owner"'
+        }
+    }
     buildFeatures { buildConfig true }
     if (hasSigning) {
         signingConfigs {
@@ -42,10 +57,8 @@ android {
         debug {
             applicationIdSuffix '.staging'
             versionNameSuffix '-staging'
-            resValue 'string', 'app_name', 'Vedora Test'
         }
         release {
-            resValue 'string', 'app_name', 'Vedora'
             if (hasSigning) signingConfig signingConfigs.release
             minifyEnabled false
         }
