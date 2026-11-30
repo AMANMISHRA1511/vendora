@@ -125,13 +125,15 @@ def init_db():
         if not DEMO and one(c,'SELECT id FROM users WHERE demo=1'):
             raise RuntimeError('Use a fresh database for production; demo records are present.')
         if DEMO and not one(c,'SELECT id FROM users WHERE id="pandit-demo"'):
-            add_user(c,'pandit-demo','Acharya Dev Sharma','pandit@vedora.demo','+910000000002','VedoraPandit123!','pandit','Mumbai','Vedic Puja, Griha Pravesh','Sample profile for demonstration. Register your own Pandit account to add real availability.',79900,0,0,1)
+            add_user(c,'pandit-demo','Pandit Ji','pandit@vedora.demo','+910000000002','VedoraPandit123!','pandit','Mumbai','Vedic Puja, Griha Pravesh','Personal Vedic puja and ceremony appointments.',79900,0,0,1)
             add_user(c,'customer-demo','Demo Customer','customer@vedora.demo','+910000000003','VedoraCustomer123!','customer',demo=1)
             for d in range(1,8):
                 date=(datetime.now(IST)+timedelta(days=d)).date()
                 for h in (9,11,15,17):
                     start=int(datetime.combine(date,datetime.min.time(),IST).replace(hour=h).timestamp())
                     c.execute('INSERT INTO slots VALUES(?,?,?,?,NULL)',(uid(),'pandit-demo',start,start+3600))
+        if DEMO:
+            c.execute('UPDATE users SET name=?,bio=? WHERE id=? AND demo=1 AND name=?',('Pandit Ji','Personal Vedic puja and ceremony appointments.','pandit-demo','Acharya Dev Sharma'))
         if DEMO and not one(c,'SELECT id FROM products'):
             for p in [('satyanarayan','Satyanarayan Puja Box','Everything for a peaceful Satyanarayan katha.','Roli, chawal, moli, kapoor, diya, incense, supari and puja essentials',89900,12,'satya'),('griha','Griha Pravesh Puja Box','A thoughtful collection for your new home.','Kalash, haldi, kumkum, sacred thread, havan samagri, diya and incense',149900,9,'griha'),('ganesh','Ganesh Puja Box','Simple essentials for daily or special Ganesh puja.','Kumkum, durva substitute listing, cotton wicks, diya, incense and roli',59900,15,'ganesh'),('havan','Havan Samagri Box','A curated set of ritual materials.','Havan samagri, ghee, camphor, sacred wood, moli and rice',119900,8,'havan')]:
                 c.execute('INSERT INTO products(id,name,description,contents,price,stock,art) VALUES(?,?,?,?,?,?,?)',p)
@@ -412,7 +414,7 @@ def create_order(req:Request,data:dict):
     kind=data.get('kind');mode=data.get('mode','offline')
     if STAGING:
         if mode!='offline': fail(400,'Staging only: no money is collected.')
-        data={**data, 'address':'Fictional staging address; no shipping.', 'notify':False}
+        data={**data, 'address':'Fictional staging address; no shipping.', 'venue':'Fictional preview venue', 'notes':'', 'notify':False}
     if kind not in ('appointment','product') or mode not in ('offline','online','manual'):fail(400,'Invalid order type.')
     id=uid();created=now();hold_until=created+HOLD
     with transaction(True) as c:
@@ -423,7 +425,14 @@ def create_order(req:Request,data:dict):
             s=one(c,'SELECT s.*,u.price,u.active FROM slots s JOIN users u ON u.id=s.pandit_id WHERE s.id=? AND s.start>?',(slot_id,created))
             owner=site_owner(c)
             if not s or not owner or s['pandit_id']!=owner['id'] or s['reserved_by'] or not s['active']:fail(409,'This slot is no longer available. Choose another time.')
-            total=s['price'];hold_until=min(hold_until,s['start']);c.execute('UPDATE slots SET reserved_by=? WHERE id=? AND reserved_by IS NULL',(id,slot_id))
+            total=s['price']
+            ceremony=field(data,'ceremony',2,80) if data.get('ceremony') else 'Personal appointment'
+            venue=field(data,'venue',10,300) if data.get('venue') else ''
+            if not STAGING and not venue:fail(400,'Enter the ceremony address.')
+            notes=str(data.get('notes','')).strip()[:120]
+            address=(ceremony+' | '+venue+(' | '+notes if notes else ''))[:500]
+            hold_until=min(hold_until,s['start'])
+            if not c.execute('UPDATE slots SET reserved_by=? WHERE id=? AND reserved_by IS NULL',(id,slot_id)).rowcount:fail(409,'This slot is no longer available. Choose another time.')
         else:
             address=field(data,'address',10,500);raw=data.get('items')
             if not isinstance(raw,list) or not 1<=len(raw)<=30:fail(400,'Your cart is empty or too large.')
@@ -436,6 +445,7 @@ def create_order(req:Request,data:dict):
                 p=one(c,'SELECT * FROM products WHERE id=? AND active=1',(pid,))
                 if not p or p['stock']<q:fail(409,'A puja box is out of stock. Update your cart.')
                 c.execute('UPDATE products SET stock=stock-? WHERE id=?',(q,pid));total+=p['price']*q;items.append((id,pid,p['name'],p['price'],q))
+        if data.get('expected_total') is not None and money(data['expected_total'])!=total:fail(409,'The price has changed. Review the latest amount before paying.')
         if total<100:fail(400,'Invalid order amount.')
         c.execute('INSERT INTO orders(id,user_id,kind,slot_id,status,mode,total,expires,created,phone,notify,address) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',(id,u['id'],kind,slot_id,'pending',mode,total,hold_until,created,u['phone'],int(data.get('notify',bool(u['notify'])) is True),address))
         c.executemany('INSERT INTO items VALUES(?,?,?,?,?)',items)

@@ -1,0 +1,3 @@
+# Shrine v3 storefront
+
+New customer homepage, real Wikimedia Commons reference photography with visible credits, desktop/mobile navigation, four-stage booking flow, order review and production-configured payment handoff. Representative ritual photos are not photographs of actual products. The owner-configured appointment price remains a single base fee; ceremony options express the purpose of the booking, not independently priced services. No stock images of priests are used as an owner portrait. Existing staging-only data and payment protections remain in place. Web assets are versioned by the existing UI hash. 
