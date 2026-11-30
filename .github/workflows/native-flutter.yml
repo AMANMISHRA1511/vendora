@@ -9,6 +9,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         app: [customer, pandit]
     steps:
@@ -19,11 +20,12 @@ jobs:
       - name: Generate Android shell
         working-directory: native
         run: |
-          flutter create --platforms=android --org in.vedora --project-name ${{ matrix.app }} .
+          flutter create --no-pub --platforms=android --org in.vedora.nativeapp --project-name ${{ matrix.app }} "$RUNNER_TEMP/vedora-shell"
+          cp -R "$RUNNER_TEMP/vedora-shell/android" .
           sed -i 's/<application/<uses-permission android:name="android.permission.INTERNET"\/><application/' android/app/src/main/AndroidManifest.xml
           sed -i 's/android:label="[^"]*"/android:label="Vedora ${{ matrix.app }}"/' android/app/src/main/AndroidManifest.xml
           flutter pub get
-          flutter analyze --no-fatal-infos
+          flutter analyze lib
       - name: Build staging APK
         working-directory: native
         run: flutter build apk --debug --dart-define=OWNER_APP=${{ matrix.app == 'pandit' }}
@@ -31,3 +33,4 @@ jobs:
         with:
           name: vedora-native-${{ matrix.app }}-staging
           path: native/build/app/outputs/flutter-apk/app-debug.apk
+          if-no-files-found: error
