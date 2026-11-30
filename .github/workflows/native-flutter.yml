@@ -27,7 +27,7 @@ jobs:
           channel: stable
       - name: Generate Android shell without starter tests
         run: |
-          flutter create --no-pub --platforms=android --org in.vedora.nativeapp --project-name "$APP" "$RUNNER_TEMP/vedora-shell"
+          flutter create --no-pub --platforms=android --org com.vedora.nativeapp --project-name "$APP" "$RUNNER_TEMP/vedora-shell"
           cp -R "$RUNNER_TEMP/vedora-shell/android" native/android
           python - <<'PY'
           import pathlib, os
@@ -39,6 +39,9 @@ jobs:
               s=p.read_text().replace('minSdk = flutter.minSdkVersion','minSdk = 24').replace('minSdkVersion flutter.minSdkVersion','minSdkVersion 24')
               p.write_text(s)
           PY
+      - name: Check Android package namespaces
+        run: |
+          grep -R 'com.vedora.nativeapp' native/android/app/build.gradle* native/android/app/src/main/kotlin
       - name: Analyze and test native source
         working-directory: native
         run: |
