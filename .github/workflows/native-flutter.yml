@@ -1,6 +1,7 @@
-name: Vedora native staging APKs
+name: Vedora native Android checks and APKs
 on:
   push:
+    branches: [main]
     paths: ['native/**', '.github/workflows/native-flutter.yml']
   workflow_dispatch:
 permissions:
@@ -8,29 +9,56 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         app: [customer, pandit]
+    env:
+      APP: ${{ matrix.app }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
-      - name: Generate Android shell
+      - name: Generate Android shell without starter tests
+        run: |
+          flutter create --no-pub --platforms=android --org in.vedora.nativeapp --project-name "$APP" "$RUNNER_TEMP/vedora-shell"
+          cp -R "$RUNNER_TEMP/vedora-shell/android" native/android
+          python - <<'PY'
+          import pathlib, os
+          p=pathlib.Path('native/android/app/src/main/AndroidManifest.xml')
+          s=p.read_text().replace('<application','<uses-permission android:name="android.permission.INTERNET"/>\n    <application android:allowBackup="false"',1)
+          s=s.replace('android:label="'+os.environ['APP']+'"','android:label="Vedora '+os.environ['APP'].title()+' Preview"')
+          p.write_text(s)
+          for p in pathlib.Path('native/android/app').glob('build.gradle*'):
+              s=p.read_text().replace('minSdk = flutter.minSdkVersion','minSdk = 24').replace('minSdkVersion flutter.minSdkVersion','minSdkVersion 24')
+              p.write_text(s)
+          PY
+      - name: Analyze and test native source
         working-directory: native
         run: |
-          flutter create --no-pub --platforms=android --org in.vedora.nativeapp --project-name ${{ matrix.app }} "$RUNNER_TEMP/vedora-shell"
-          cp -R "$RUNNER_TEMP/vedora-shell/android" .
-          sed -i 's/<application/<uses-permission android:name="android.permission.INTERNET"\/><application/' android/app/src/main/AndroidManifest.xml
-          sed -i 's/android:label="[^"]*"/android:label="Vedora ${{ matrix.app }}"/' android/app/src/main/AndroidManifest.xml
           flutter pub get
-          flutter analyze lib
-      - name: Build staging APK
+          flutter analyze --no-fatal-infos
+          flutter test
+      - name: Build debug preview
         working-directory: native
         run: flutter build apk --debug --dart-define=OWNER_APP=${{ matrix.app == 'pandit' }}
+      - name: Verify APK signature and integrity
+        run: |
+          apk="native/build/app/outputs/flutter-apk/app-debug.apk"
+          signer="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)"
+          "$signer" verify --verbose "$apk"
+          cp "$apk" "Vedora-$APP-native-preview.apk"
+          sha256sum "Vedora-$APP-native-preview.apk" > "Vedora-$APP-native-preview.apk.sha256"
       - uses: actions/upload-artifact@v4
         with:
-          name: vedora-native-${{ matrix.app }}-staging
-          path: native/build/app/outputs/flutter-apk/app-debug.apk
+          name: vedora-native-${{ matrix.app }}-preview
+          path: |
+            Vedora-*-native-preview.apk
+            Vedora-*-native-preview.apk.sha256
           if-no-files-found: error
