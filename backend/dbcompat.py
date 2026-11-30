@@ -17,6 +17,9 @@ def translate(query):
         query = re.sub(r'^INSERT OR IGNORE\s+', 'INSERT ', query, flags=re.I)
     # The original application uses double quotes only for string literals.
     query = re.sub(r'"([^"]+)"', lambda m: "'" + m.group(1).replace("'", "''") + "'", query)
+    # PostgreSQL reserves END; quote the lowercase slots column but leave
+    # uppercase CASE ... END and all string literals untouched.
+    query = re.sub(r"'(?:''|[^'])*'|\bend\b", lambda m: m.group(0) if m.group(0).startswith("'") else '"end"', query)
     query = query.replace('COLLATE NOCASE', '').replace('?', '%s')
     if query.upper().startswith('CREATE TABLE'):
         query = re.sub(r'\bINTEGER\b', 'BIGINT', query)
