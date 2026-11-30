@@ -25,6 +25,9 @@ jobs:
           gradle-version: '8.9'
       - name: Set up Android SDK and command-line tools
         uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
       - name: Install Android SDK
         run: |
           sdkmanager --install "platforms;android-35" "build-tools;35.0.0"
