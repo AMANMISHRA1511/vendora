@@ -1,0 +1,1 @@
+Native Flutter starter, no WebView. Staging only. Existing backend supports one owner per deployment, not multi-tenant registration. Pending: approved photos, full product checkout, Razorpay, chat, owner management, live event stream, production signing and device QA. Do not publish debug APKs.

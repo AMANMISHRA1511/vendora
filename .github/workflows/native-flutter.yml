@@ -1,0 +1,33 @@
+name: Vedora native staging APKs
+on:
+  push:
+    paths: ['native/**', '.github/workflows/native-flutter.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        app: [customer, pandit]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Generate Android shell
+        working-directory: native
+        run: |
+          flutter create --platforms=android --org in.vedora --project-name ${{ matrix.app }} .
+          sed -i 's/<application/<uses-permission android:name="android.permission.INTERNET"\/><application/' android/app/src/main/AndroidManifest.xml
+          sed -i 's/android:label="[^"]*"/android:label="Vedora ${{ matrix.app }}"/' android/app/src/main/AndroidManifest.xml
+          flutter pub get
+          flutter analyze --no-fatal-infos
+      - name: Build staging APK
+        working-directory: native
+        run: flutter build apk --debug --dart-define=OWNER_APP=${{ matrix.app == 'pandit' }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vedora-native-${{ matrix.app }}-staging
+          path: native/build/app/outputs/flutter-apk/app-debug.apk
