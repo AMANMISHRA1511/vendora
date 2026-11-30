@@ -127,7 +127,7 @@ class _CheckoutPageState extends State<CheckoutPage>{
    if(modes.isEmpty)const EmptyPanel('No payment method is enabled. Production checkout is unavailable.'),
    for(final m in modes)RadioListTile<String>(value:m,groupValue:mode,onChanged:(v)=>setState(()=>mode=v??''),title:Text(methodLabel(m))),
    if(mode!='offline'&&mode.isNotEmpty&&widget.existingOrder==null)DropdownButtonFormField<String>(initialValue:choice,decoration:const InputDecoration(labelText:'Payment amount'),items:[const DropdownMenuItem(value:'full',child:Text('Full payment')),DropdownMenuItem(value:'advance',child:Text('Advance ('+str(widget.config['advance_percent'])+'%)'))],onChanged:(v)=>setState(()=>choice=v??'full')),
-   if(widget.existingOrder==null)CheckboxListTile(value:notify,onChanged:(v)=>setState(()=>notify=v??false),title:const Text('Receive SMS / WhatsApp updates'),subtitle:const Text('Optional. Delivery requires a configured messaging provider.')),
+   const Text('Booking updates appear in your free Vedora notification inbox. WhatsApp sharing is optional.'),
    const Text('Only the server can confirm a payment. An order can remain pending until its payment is verified.'),
    const SizedBox(height:14),FilledButton(onPressed:modes.isEmpty||busy?null:submit,child:const Text('Confirm & continue')),
   ],
@@ -144,6 +144,7 @@ class _CheckoutPageState extends State<CheckoutPage>{
    ],
    OutlinedButton(onPressed:busy?null:()async{try{await refreshOrder();}catch(e){if(mounted)setState(()=>error=e.toString());}},child:const Text('Refresh order status')),
   ],
+  if(status=='confirmed'&&resultId.isNotEmpty)OutlinedButton.icon(onPressed:()async{final message='Vedora booking confirmed. Reference: '+resultId+'\n'+widget.title+'\n'+widget.subtitle;try{if(!await launchUrl(Uri.https('wa.me','/',{'text':message}),mode:LaunchMode.externalApplication))throw Exception();}catch(_){if(mounted)setState(()=>error='WhatsApp could not be opened.');}},icon:const Icon(Icons.share),label:const Text('Share confirmation on WhatsApp')),
   if(attempted)FilledButton(onPressed:busy?null:()=>Navigator.pop(context,true),child:const Text('View my orders')),
  ])));
 }

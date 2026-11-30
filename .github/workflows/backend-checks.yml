@@ -50,3 +50,4 @@ jobs:
         run: |
           python test_live.py
           python -m unittest test_owner_kyc
+          python test_notifications.py

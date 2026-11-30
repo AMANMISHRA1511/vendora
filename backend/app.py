@@ -20,6 +20,7 @@ import asyncio
 from live import broker, install as install_live
 from staging_cleanup import clear_staging_fixtures, counts as staging_counts
 import logging
+from push_delivery import configured as push_configured, send as push_send
 from owner_kyc import configured as kyc_configured, verify_receipt, METHODS as ID_METHODS
 ROOT = Path(__file__).resolve().parent
 
@@ -95,6 +96,10 @@ def init_db():
     c=connect(); c.execute('PRAGMA journal_mode=WAL')
     c.executescript('''
     CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY,name TEXT NOT NULL,email TEXT UNIQUE COLLATE NOCASE NOT NULL,phone TEXT NOT NULL,pw TEXT NOT NULL,role TEXT NOT NULL CHECK(role IN ('customer','pandit','admin')),city TEXT NOT NULL DEFAULT '',specialty TEXT NOT NULL DEFAULT '',bio TEXT NOT NULL DEFAULT '',price INTEGER NOT NULL DEFAULT 0,public_call INTEGER NOT NULL DEFAULT 0,notify INTEGER NOT NULL DEFAULT 0,active INTEGER NOT NULL DEFAULT 1,demo INTEGER NOT NULL DEFAULT 0,created INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS app_notifications(id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),event_key TEXT NOT NULL,kind TEXT NOT NULL,title TEXT NOT NULL,body TEXT NOT NULL,reference TEXT NOT NULL DEFAULT '',created INTEGER NOT NULL,read_at INTEGER,UNIQUE(user_id,event_key));
+    CREATE INDEX IF NOT EXISTS app_notifications_inbox ON app_notifications(user_id,read_at,created);
+    CREATE TABLE IF NOT EXISTS push_devices(id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),session_hash TEXT NOT NULL,token TEXT NOT NULL UNIQUE,updated INTEGER NOT NULL);
+    CREATE INDEX IF NOT EXISTS push_devices_user ON push_devices(user_id);
     CREATE TABLE IF NOT EXISTS owner_verification(owner_id TEXT PRIMARY KEY REFERENCES users(id),method TEXT NOT NULL,consent_at INTEGER NOT NULL,verified_at INTEGER NOT NULL,receipt_hash TEXT NOT NULL UNIQUE);
     CREATE TABLE IF NOT EXISTS site_profile(id INTEGER PRIMARY KEY CHECK(id=1),photo TEXT NOT NULL DEFAULT '');
     CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),expires INTEGER NOT NULL);
@@ -172,10 +177,49 @@ def order_detail(c,o):
     d['items']=rows(c,'SELECT product_id,name,price,qty FROM items WHERE order_id=?',(o['id'],))
     return d
 
+def app_alert(c,user_id,event_key,kind,title,body,reference=''):
+    if not user_id:return
+    alert_id=uid()
+    inserted=c.execute('INSERT OR IGNORE INTO app_notifications(id,user_id,event_key,kind,title,body,reference,created) VALUES(?,?,?,?,?,?,?,?)',(alert_id,user_id,event_key,kind,title,body,reference,now())).rowcount
+    if not inserted or STAGING or not push_configured():return
+    devices=rows(c,'SELECT d.id FROM push_devices d JOIN sessions s ON s.token=d.session_hash AND s.user_id=d.user_id JOIN users u ON u.id=d.user_id WHERE d.user_id=? AND s.expires>? AND u.active=1',(user_id,now()))
+    for d in devices:
+        eid='push:'+alert_id+':'+d['id']
+        # The lock-screen message is intentionally generic. The private inbox requires authentication.
+        payload={'id':eid,'device_id':d['id'],'user_id':user_id,'alert_id':alert_id}
+        c.execute('INSERT OR IGNORE INTO outbox(id,event_id,channel,payload,next_attempt) VALUES(?,?,?,?,?)',(uid(),eid,'push',json.dumps(payload),now()))
+
+def order_alert(c,o,event,detail=''):
+    title,body={
+        'created':('Order awaiting payment','A reservation was created. Check its current status before paying.'),
+        'confirmed':('Booking confirmed' if o['kind']=='appointment' else 'Product order confirmed','Your order is confirmed. View the paid amount and balance in the app.'),
+        'expired':('Reservation expired','The reservation expired and reserved availability or stock has been released.'),
+        'cancelled':('Order cancelled','The order was cancelled. View its status in the app.'),
+        'payment_received':('Payment verified','The server verified a payment. See the current paid amount and balance.'),
+        'payment_review':('UPI reference submitted','A bank transaction reference awaits verification.'),
+        'payment_rejected':('Payment reference rejected','Check the order before trying to pay again.'),
+        'refund_review':('Payment needs review','A payment requires manual review. Do not pay again until resolved.'),
+        'reminder':('Upcoming puja appointment','Your confirmed appointment is within 24 hours. Review the appointment details.'),
+    }[event]
+    key='order:'+o['id']+':'+event+(':'+detail if detail else '')
+    app_alert(c,o['user_id'],key,'order',title,body,o['id'])
+    owner=site_owner(c)
+    if owner and owner['id']!=o['user_id']:
+        app_alert(c,owner['id'],key,'order',title,body,o['id'])
+
+def queue_reminders(c):
+    if STAGING:return
+    for o in rows(c,'SELECT o.* FROM orders o JOIN slots s ON s.id=o.slot_id WHERE o.status=? AND s.start>? AND s.start<=? AND NOT EXISTS(SELECT 1 FROM app_notifications n WHERE n.user_id=o.user_id AND n.event_key=(? || o.id || ?)) LIMIT 100',('confirmed',now(),now()+86400,'order:',':reminder')):
+        order_alert(c,o,'reminder')
+
 def enqueue(c,o,event):
     d=order_detail(c,o); d.pop('payments',None); user=one(c,'SELECT name,demo FROM users WHERE id=?',(o['user_id'],)); d['customer_name']=user['name']; d['phone']=o['phone']; d['notification_consent']=bool(o['notify']); d['demo']=bool(user['demo'])
     eid=event+':'+o['id']; payload={'id':eid,'event':event,'created_at':now(),'data':d}
-    for ch in (['webhook','sms','whatsapp'] if o['notify'] and not user['demo'] else ['webhook']):
+    channels=['webhook'] if env('OUTBOUND_WEBHOOK_URL') and env('OUTBOUND_WEBHOOK_SECRET') else []
+    if o['notify'] and not user['demo']:
+        if env('ENABLE_PAID_SMS')=='1':channels.append('sms')
+        if env('ENABLE_PAID_WHATSAPP')=='1':channels.append('whatsapp')
+    for ch in channels:
         c.execute('INSERT OR IGNORE INTO outbox(id,event_id,channel,payload,next_attempt) VALUES(?,?,?,?,?)',(uid(),eid,ch,json.dumps(payload),now()))
 
 def release(c,o,status='expired'):
@@ -185,6 +229,7 @@ def release(c,o,status='expired'):
         c.execute('UPDATE products SET stock=stock+? WHERE id=?',(i['qty'],i['product_id']))
     c.execute('UPDATE orders SET status=? WHERE id=?',(status,o['id']))
     c.execute('UPDATE payments SET status="expired" WHERE order_id=? AND status IN ("creating","pending","review")',(o['id'],))
+    order_alert(c,o,'expired' if status=='expired' else 'cancelled')
 
 def expire(c):
     for o in c.execute('SELECT * FROM orders WHERE status="pending" AND expires<=?',(now(),)).fetchall():release(c,o)
@@ -194,6 +239,7 @@ def confirm(c,o,payment_id=None):
     if o['status']=='confirmed':return
     if o['status']!='pending':return
     c.execute('UPDATE orders SET status="confirmed",expires=NULL,payment_id=? WHERE id=?',(payment_id,o['id']))
+    order_alert(c,o,'confirmed')
     enqueue(c,one(c,'SELECT * FROM orders WHERE id=?',(o['id'],)), 'appointment.confirmed' if o['kind']=='appointment' else 'product.order.confirmed')
 
 def record_payment(c,p,external_id=None):
@@ -205,8 +251,10 @@ def record_payment(c,p,external_id=None):
     if o['status'] not in ('pending','confirmed') or paid_total(c,o['id'])+p['amount']>o['total']:
         c.execute('UPDATE payments SET status="refund_review",gateway_payment=? WHERE id=?',(external_id,p['id']))
         if o['status']!='confirmed':c.execute('UPDATE orders SET status="refund_required" WHERE id=?',(o['id'],))
+        order_alert(c,o,'refund_review',p['id'])
         enqueue(c,one(c,'SELECT * FROM orders WHERE id=?',(o['id'],)),'payment.refund_review');return
     c.execute('UPDATE payments SET status="paid",gateway_payment=? WHERE id=?',(external_id,p['id']))
+    order_alert(c,o,'payment_received',p['id'])
     if o['status']=='pending':confirm(c,o,external_id)
     else:enqueue(c,one(c,'SELECT * FROM orders WHERE id=?',(o['id'],)),'payment.balance.received')
 
@@ -247,6 +295,18 @@ def payment_response(pay,cfg,customer):
 
 def deliver(ch,payload):
     if STAGING: return False, 'Staging: no external message or webhook sent'
+    if ch=='push':
+        if not push_configured():return False,'Firebase credentials not configured'
+        with transaction() as c:
+            device=one(c,'SELECT d.token FROM push_devices d JOIN sessions s ON s.token=d.session_hash AND s.user_id=d.user_id JOIN users u ON u.id=d.user_id WHERE d.id=? AND d.user_id=? AND s.expires>? AND u.active=1',(payload['device_id'],payload['user_id'],now()))
+        if not device:return False,'skip: device or session no longer active'
+        accepted=push_send(device['token'],payload['alert_id'])
+        if not accepted:
+            with transaction(True) as c:c.execute('DELETE FROM push_devices WHERE id=? AND token=?',(payload['device_id'],device['token']))
+            return False,'skip: Firebase unregistered device'
+        return True,''
+    if ch=='sms' and env('ENABLE_PAID_SMS')!='1':return False,'skip: paid SMS disabled'
+    if ch=='whatsapp' and env('ENABLE_PAID_WHATSAPP')!='1':return False,'skip: paid WhatsApp disabled'
     d=payload['data']; event=payload['event']
     if ch=='webhook':
         url,secret=env('OUTBOUND_WEBHOOK_URL'),env('OUTBOUND_WEBHOOK_SECRET')
@@ -281,7 +341,7 @@ def process_outbox():
     try:
         sent,reason=deliver(job['channel'],json.loads(job['payload']))
         with transaction(True) as c:
-            c.execute('UPDATE outbox SET status=?,last_error=?,next_attempt=?,attempts=attempts+? WHERE id=?',('sent' if sent else 'pending',reason,now()+300,1 if sent else 0,job['id']))
+            c.execute('UPDATE outbox SET status=?,last_error=?,next_attempt=?,attempts=attempts+? WHERE id=?',('sent' if sent else 'skipped' if reason.startswith('skip:') else 'pending',reason,now()+300,1 if sent else 0,job['id']))
     except Exception as e:
         # Avoid logging credentials or recipient info from provider response.
         attempts=job['attempts']+1
@@ -289,8 +349,13 @@ def process_outbox():
             c.execute('UPDATE outbox SET status=?,last_error=?,attempts=?,next_attempt=? WHERE id=?',('failed' if attempts>=8 else 'pending',type(e).__name__,attempts,now()+min(3600,30*2**attempts),job['id']))
 
 def worker():
+    last_reminder_check=0
     while not STOP.is_set():
-        try:process_outbox()
+        try:
+            process_outbox()
+            if time.monotonic()-last_reminder_check>=60:
+                with transaction(True) as c:queue_reminders(c)
+                last_reminder_check=time.monotonic()
         except Exception:pass
         STOP.wait(2)
 
@@ -324,7 +389,7 @@ async def security(req,call_next):
 
 @app.get('/api/config')
 def config():
-    with transaction() as c:return {**payment_config(c),'demo':DEMO,'staging':STAGING,'support_phone':'' if STAGING else env('SUPPORT_PHONE'),'support_whatsapp':'' if STAGING else env('SUPPORT_WHATSAPP')}
+    with transaction() as c:return {**payment_config(c),'demo':DEMO,'staging':STAGING,'push_ready':not STAGING and push_configured(),'paid_sms':not STAGING and env('ENABLE_PAID_SMS')=='1','paid_whatsapp':not STAGING and env('ENABLE_PAID_WHATSAPP')=='1','support_phone':'' if STAGING else env('SUPPORT_PHONE'),'support_whatsapp':'' if STAGING else env('SUPPORT_WHATSAPP')}
 @app.get('/api/me')
 def get_me(req:Request):
     with transaction() as c:
@@ -441,6 +506,7 @@ def create_order(req:Request,data:dict):
         o=one(c,'SELECT * FROM orders WHERE id=?',(id,))
         if mode=='offline':confirm(c,o);return {'id':id,'status':'confirmed'}
         pay=start_payment(c,o,mode,data.get('payment_choice','full'),cfg)
+        order_alert(c,o,'created')
         customer={'name':u['name'],'email':u['email'],'contact':u['phone']}
     return payment_response(pay,cfg,customer)
 @app.get('/api/orders')
@@ -472,6 +538,7 @@ def manual_submit(req:Request,id:str,pid:str,data:dict):
         end=now()+24*3600
         if o['slot_id'] and o['status']=='pending':end=min(end,one(c,'SELECT start FROM slots WHERE id=?',(o['slot_id'],))['start'])
         c.execute('UPDATE payments SET reference=?,status="review",expires=? WHERE id=?',(ref,end,pid))
+        order_alert(c,o,'payment_review',pid)
         if o['status']=='pending':c.execute('UPDATE orders SET expires=? WHERE id=?',(end,id))
         return order_detail(c,one(c,'SELECT * FROM orders WHERE id=?',(id,)))
 @app.post('/api/orders/{id}/verify')
@@ -529,7 +596,52 @@ def send_message(req:Request,id:str,data:dict):
     body=field(data,'body',1,2000)
     if STAGING and body not in ('Namaste, is this slot available?', 'Yes, the slot is available.', 'What is included in the puja?', 'Thank you.'): fail(400,'Please use one of the fictional sample messages in staging.')
     with transaction(True) as c:
-        u=chat_access(c,req,id);c.execute('INSERT INTO messages VALUES(?,?,?,?,?)',(uid(),id,u['id'],body,now()));return {'ok':True}
+        u=chat_access(c,req,id);mid=uid()
+        c.execute('INSERT INTO messages VALUES(?,?,?,?,?)',(mid,id,u['id'],body,now()))
+        chat=one(c,'SELECT customer_id,pandit_id FROM chats WHERE id=?',(id,))
+        recipient=chat['pandit_id'] if chat['customer_id']==u['id'] else chat['customer_id']
+        app_alert(c,recipient,'message:'+mid,'chat','New message','You have a new message in your Vedora conversation.',id)
+        return {'ok':True}
+@app.get('/api/notifications')
+def notification_inbox(req:Request):
+    with transaction() as c:
+        u=me(req,c,('admin','customer'))
+        data=rows(c,'SELECT id,kind,title,body,reference,created,read_at FROM app_notifications WHERE user_id=? ORDER BY created DESC,id DESC LIMIT 100',(u['id'],))
+        unread=one(c,'SELECT count(*) n FROM app_notifications WHERE user_id=? AND read_at IS NULL',(u['id'],))['n']
+        return {'items':data,'unread':unread}
+
+@app.post('/api/notifications/read')
+def notification_read(req:Request,data:dict):
+    with transaction(True) as c:
+        u=me(req,c,('admin','customer'))
+        if data.get('all') is True:
+            c.execute('UPDATE app_notifications SET read_at=? WHERE user_id=? AND read_at IS NULL',(now(),u['id']))
+        else:
+            id=field(data,'id',1,64)
+            if not one(c,'SELECT id FROM app_notifications WHERE id=? AND user_id=?',(id,u['id'])):fail(404,'Notification not found.')
+            c.execute('UPDATE app_notifications SET read_at=? WHERE id=? AND user_id=? AND read_at IS NULL',(now(),id,u['id']))
+        return {'ok':True}
+
+@app.post('/api/push/register')
+def push_register(req:Request,data:dict):
+    if not push_configured():fail(503,'Firebase push delivery is not configured.')
+    token=field(data,'token',20,4096)
+    if not re.fullmatch(r'[A-Za-z0-9_:\-]+',token):fail(400,'Invalid device token.')
+    session_hash=hashlib.sha256(req.cookies.get('vedora_session','').encode()).hexdigest()
+    with transaction(True) as c:
+        u=me(req,c,('admin','customer'))
+        c.execute('DELETE FROM push_devices WHERE token=? OR session_hash=?',(token,session_hash))
+        c.execute('INSERT INTO push_devices(id,user_id,session_hash,token,updated) VALUES(?,?,?,?,?)',(uid(),u['id'],session_hash,token,now()))
+        return {'ok':True}
+
+@app.post('/api/push/unregister')
+def push_unregister(req:Request):
+    session_hash=hashlib.sha256(req.cookies.get('vedora_session','').encode()).hexdigest()
+    with transaction(True) as c:
+        u=me(req,c,('admin','customer'))
+        c.execute('DELETE FROM push_devices WHERE user_id=? AND session_hash=?',(u['id'],session_hash))
+        return {'ok':True}
+
 @app.get('/api/admin')
 def admin(req:Request):
     with transaction(True) as c:
@@ -581,6 +693,7 @@ def review_payment(req:Request,id:str,data:dict):
             record_payment(c,p)
         else:
             c.execute('UPDATE payments SET status="rejected" WHERE id=?',(id,));release(c,o,'cancelled')
+            order_alert(c,o,'payment_rejected',id)
         return {'ok':True}
 
 @app.post('/api/admin/products')

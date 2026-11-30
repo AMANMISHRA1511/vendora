@@ -5,6 +5,7 @@ import 'api.dart';
 import 'design.dart';
 import 'forms.dart';
 import 'checkout.dart';
+import 'notifications.dart';
 
 final api=Api();
 void main()=>runApp(MaterialApp(debugShowCheckedModeBanner:false,title:ownerApp?'Vedora Pandit':'Vedora Customer',theme:vedoraTheme(),home:const Home()));
@@ -14,7 +15,9 @@ class Home extends StatefulWidget{
  @override State<Home> createState()=>_HomeState();
 }
 class _HomeState extends State<Home> with WidgetsBindingObserver{
- int tab=0;
+ int tab=0, unread=0;
+ List<Json> alerts=[];
+ String inboxUser='';
  bool busy=false,loaded=false,live=false,queued=false,disposed=false;
  String error='';
  Json site={},cfg={},user={},admin={};
@@ -65,7 +68,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
    final nextSlots=ownerApp&&session?records(await api.call('/owner/calendar')):<Json>[];
    final nextOrders=ownerApp?records(nextAdmin['orders']):session?records(await api.call('/orders')):<Json>[];
    final nextChats=session?records(await api.call('/chats')):<Json>[];
-   if(mounted)setState((){cfg=config;site=nextSite;user=nextUser;pandits=ps;products=pr;admin=nextAdmin;slots=nextSlots;orders=nextOrders;chats=nextChats;loaded=true;error='';});
+   final inbox=session?object(await api.call('/notifications')):<String,dynamic>{};
+   final nextAlerts=records(inbox['items']);
+   final nextUnread=(inbox['unread'] as num?)?.toInt()??0;
+   final newAlert=inboxUser==str(nextUser['id'])&&nextUnread>unread;
+   if(mounted)setState((){alerts=nextAlerts;unread=nextUnread;inboxUser=str(nextUser['id']);cfg=config;site=nextSite;user=nextUser;pandits=ps;products=pr;admin=nextAdmin;slots=nextSlots;orders=nextOrders;chats=nextChats;loaded=true;error='';});
+   if(newAlert&&mounted&&nextAlerts.isNotEmpty)notify(str(nextAlerts.first['title'],'New notification'));
   },quiet:quiet);
  }
  bool allowLive(){
@@ -100,8 +108,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
   if(!signedIn)await auth(false);
   return mounted&&signedIn;
  }
+ Future<void> openNotifications()async{
+  if(!signedIn){notify('Sign in to view your notifications.');return;}
+  await Navigator.push<void>(context,MaterialPageRoute(builder:(_)=>NotificationsPage(api:api)));
+  if(mounted)await load();
+ }
  Future<void> logout()async{
-  await run(()async{await api.logout();if(mounted)setState((){user={};admin={};orders=[];slots=[];chats=[];});});
+  await run(()async{await api.logout();if(mounted)setState((){user={};admin={};orders=[];slots=[];chats=[];alerts=[];unread=0;inboxUser='';});});
   if(mounted){feed.start();await load();}
  }
  List<String> serviceNames(){
@@ -285,7 +298,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
   ];
  }
  @override Widget build(BuildContext context)=>Scaffold(
-  appBar:AppBar(backgroundColor:ownerApp?brown:ivory,foregroundColor:ownerApp?Colors.white:maroon,leading:IconButton(icon:const Icon(Icons.menu),onPressed:()=>go(4)),title:Row(children:[const Icon(Icons.local_florist,color:Color(0xffdc942c),size:31),const SizedBox(width:8),Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text('Vedora',style:TextStyle(color:ownerApp?Colors.white:maroon,fontFamily:'serif',fontWeight:FontWeight.bold,fontSize:24)),Text(ownerApp?'Pandit Ji Admin':ownerName,overflow:TextOverflow.ellipsis,style:TextStyle(color:ownerApp?Colors.white70:brown,fontSize:11))]))]),actions:[IconButton(tooltip:'Account',icon:const Icon(Icons.person_outline),onPressed:()=>go(4))]),
+  appBar:AppBar(backgroundColor:ownerApp?brown:ivory,foregroundColor:ownerApp?Colors.white:maroon,leading:IconButton(icon:const Icon(Icons.menu),onPressed:()=>go(4)),title:Row(children:[const Icon(Icons.local_florist,color:Color(0xffdc942c),size:31),const SizedBox(width:8),Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text('Vedora',style:TextStyle(color:ownerApp?Colors.white:maroon,fontFamily:'serif',fontWeight:FontWeight.bold,fontSize:24)),Text(ownerApp?'Pandit Ji Admin':ownerName,overflow:TextOverflow.ellipsis,style:TextStyle(color:ownerApp?Colors.white70:brown,fontSize:11))]))]),actions:[IconButton(tooltip:'Notifications',onPressed:openNotifications,icon:Badge(isLabelVisible:unread>0,label:Text(unread.toString()),child:const Icon(Icons.notifications_none))),IconButton(tooltip:'Account',icon:const Icon(Icons.person_outline),onPressed:()=>go(4))]),
   body:RefreshIndicator(onRefresh:load,child:ListView(physics:const AlwaysScrollableScrollPhysics(),padding:const EdgeInsets.all(12),children:[
    if(!loaded||busy)const LinearProgressIndicator(),
    if(loaded&&preview)const Padding(padding:EdgeInsets.symmetric(vertical:6),child:Text('Read-only preview · Production activation pending',style:TextStyle(fontSize:11,color:maroon))),

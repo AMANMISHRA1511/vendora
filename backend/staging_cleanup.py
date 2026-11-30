@@ -7,7 +7,7 @@ import logging
 
 LOG=logging.getLogger('vedora.cleanup')
 LEGACY_PRODUCTS = [('satyanarayan','Satyanarayan Puja Box','Everything for a peaceful Satyanarayan katha.','Roli, chawal, moli, kapoor, diya, incense, supari and puja essentials',89900,12,'satya'),('griha','Griha Pravesh Puja Box','A thoughtful collection for your new home.','Kalash, haldi, kumkum, sacred thread, havan samagri, diya and incense',149900,9,'griha'),('ganesh','Ganesh Puja Box','Simple essentials for daily or special Ganesh puja.','Kumkum, durva substitute listing, cotton wicks, diya, incense and roli',59900,15,'ganesh'),('havan','Havan Samagri Box','A curated set of ritual materials.','Havan samagri, ghee, camphor, sacred wood, moli and rice',119900,8,'havan')]
-TABLES=('users','products','orders','slots','items','payments','sessions','chats','messages','outbox','owner_verification')
+TABLES=('users','products','orders','slots','items','payments','sessions','chats','messages','outbox','owner_verification','app_notifications','push_devices')
 def counts(c):
     return {t:c.execute('SELECT count(*) AS n FROM '+t).fetchone()['n'] for t in TABLES}
 
@@ -36,7 +36,7 @@ def clear_staging_fixtures(c):
         raise RuntimeError('Fixture cleanup blocked: custom profile image. No records deleted.')
     # All remaining operational rows belong to the identified fictional dataset.
     # Foreign-key dependent rows must be removed before parent rows.
-    for table in ('outbox','messages','chats','items','orders','slots','sessions','products','users'):
+    for table in ('push_devices','app_notifications','outbox','messages','chats','items','orders','slots','sessions','products','users'):
         c.execute('DELETE FROM '+table)
     after=counts(c)
     if any(after.values()):

@@ -1,0 +1,32 @@
+"""Optional, free Firebase Cloud Messaging HTTP v1 transport.
+Only generic messages appear on a lock screen. The app inbox is authoritative.
+Never commit service account credentials or device tokens.
+"""
+import json
+import os
+import re
+from functools import lru_cache
+from google.oauth2.service_account import Credentials
+from google.auth.transport.requests import AuthorizedSession
+
+def configured():
+    return bool(os.getenv('FIREBASE_PROJECT_ID','').strip() and os.getenv('FIREBASE_SERVICE_ACCOUNT_JSON','').strip())
+
+@lru_cache(maxsize=1)
+def credentials(raw):
+    return Credentials.from_service_account_info(json.loads(raw),scopes=['https://www.googleapis.com/auth/firebase.messaging'])
+
+def send(token,alert_id):
+    project=os.environ['FIREBASE_PROJECT_ID'].strip()
+    if not re.fullmatch(r'[a-z][a-z0-9-]{3,62}',project):raise ValueError('Invalid Firebase project ID')
+    cred=credentials(os.environ['FIREBASE_SERVICE_ACCOUNT_JSON'])
+    with AuthorizedSession(cred) as session:
+        r=session.post('https://fcm.googleapis.com/v1/projects/'+project+'/messages:send',json={
+            'message':{'token':token,'notification':{'title':'Vedora','body':'You have a new update. Open the app to view it.'},'data':{'alert_id':alert_id},'android':{'priority':'HIGH','notification':{'tag':alert_id}}}
+        },timeout=12)
+        if r.status_code==404:
+            try:
+                if any(d.get('errorCode')=='UNREGISTERED' for d in r.json().get('error',{}).get('details',[])):return False
+            except (ValueError,AttributeError):pass
+        r.raise_for_status()
+        return bool(r.json().get('name')) or (_ for _ in ()).throw(RuntimeError('FCM did not return message ID'))

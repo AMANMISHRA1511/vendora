@@ -6,7 +6,7 @@ import threading
 import psycopg
 
 LOG = logging.getLogger("vedora.live")
-TABLES = ('products','slots','site_profile','payment_settings','users','orders','payments','chats','messages','outbox')
+TABLES = ('products','slots','site_profile','payment_settings','users','orders','payments','chats','messages','outbox','app_notifications')
 CHANNEL = 'vedora_live_v1'
 SQL = """
 CREATE OR REPLACE FUNCTION vedora_signal_v1() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -24,7 +24,7 @@ BEGIN
   ELSIF TG_TABLE_NAME = 'users' THEN
     IF r->>'role' IN ('admin','pandit') THEN scope := 'public';
     ELSE cid := r->>'id'; END IF;
-  ELSIF TG_TABLE_NAME = 'orders' THEN cid := r->>'user_id';
+  ELSIF TG_TABLE_NAME IN ('orders','app_notifications') THEN cid := r->>'user_id';
   ELSIF TG_TABLE_NAME = 'payments' THEN
     SELECT user_id INTO cid FROM orders WHERE id = r->>'order_id';
   ELSIF TG_TABLE_NAME = 'chats' THEN cid := r->>'customer_id';
