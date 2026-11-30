@@ -1,0 +1,5 @@
+ganesh.jpg: Lord_Ganesha_Idol.jpg by Arunsbhat; CC BY-SA 4.0; https://commons.wikimedia.org/wiki/File:Lord_Ganesha_Idol.jpg; resized and re-encoded for web use.
+griha.jpg: Kalash_puja.jpg by Abhya2022; CC BY-SA 4.0; https://commons.wikimedia.org/wiki/File:Kalash_puja.jpg; resized and re-encoded for web use.
+havan.jpg: (A)_puja_fire,_Havanam.jpg by Ravigopal Kesari; CC BY-SA 2.0; https://commons.wikimedia.org/wiki/File:%28A%29_puja_fire%2C_Havanam.jpg; resized and re-encoded for web use.
+satya.jpg: Satyanarayan_Pooja.jpg by Coolgama; CC BY-SA 3.0; https://commons.wikimedia.org/wiki/File:Satyanarayan_Pooja.jpg; resized and re-encoded for web use.
+puja.jpg: Puja_thali.jpg by HirenWOW; CC BY-SA 4.0; https://commons.wikimedia.org/wiki/File:Puja_thali.jpg; resized and re-encoded for web use.
