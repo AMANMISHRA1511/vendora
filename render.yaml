@@ -1,0 +1,22 @@
+services:
+  - type: web
+    name: vedora-staging
+    runtime: python
+    plan: free
+    region: singapore
+    buildCommand: pip install -r backend/requirements.txt
+    startCommand: cd backend && uvicorn app:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /healthz
+    envVars:
+      - key: DEMO_MODE
+        value: "1"
+      - key: STAGING_MODE
+        value: "1"
+      - key: SECURE_COOKIE
+        value: "1"
+      - key: REQUIRE_DATABASE_URL
+        value: "1"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: vedora-staging-db
+          property: connectionString

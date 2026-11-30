@@ -1,0 +1,583 @@
+"""Vedora: mobile-first booking and puja box marketplace."""
+import os, sqlite3, json, time, secrets, hashlib, hmac, re, threading, uuid
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+from pathlib import Path
+from contextlib import contextmanager, asynccontextmanager
+from urllib.parse import quote
+import requests
+import base64, io
+from PIL import Image
+from fastapi import FastAPI, Request, HTTPException
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    pass
+ROOT = Path(__file__).resolve().parent
+DB = Path(os.getenv('VEDORA_DB', str(ROOT / 'data' / 'vedora.sqlite3')))
+IST = ZoneInfo('Asia/Kolkata')
+DEMO = os.getenv('DEMO_MODE', '1') == '1'
+SECURE_COOKIE = os.getenv('SECURE_COOKIE', '0') == '1'
+HOLD = 15 * 60
+STOP = threading.Event()
+STAGING = os.getenv('STAGING_MODE', '0') == '1'
+DATABASE_URL = os.getenv('DATABASE_URL', '').strip()
+if os.getenv('REQUIRE_DATABASE_URL', '0') == '1' and not DATABASE_URL:
+    raise RuntimeError('DATABASE_URL is required; refusing ephemeral database.')
+if STAGING and not DEMO:
+    raise RuntimeError('STAGING_MODE requires demo mode.')
+
+def env(k): return os.getenv(k, '').strip()
+def now(): return int(time.time())
+def fail(code, msg): raise HTTPException(code, msg)
+def uid(): return uuid.uuid4().hex
+def money(v):
+    try: n = int(v)
+    except (ValueError, TypeError): fail(400, 'Invalid amount or quantity.')
+    return n
+
+def password_hash(s, salt=None):
+    salt = salt or secrets.token_hex(16)
+    return salt + ':' + hashlib.pbkdf2_hmac('sha256', s.encode(), bytes.fromhex(salt), 240000).hex()
+def password_ok(s, hashed):
+    return hmac.compare_digest(password_hash(s, hashed.split(':')[0]), hashed)
+def phone(v):
+    p = re.sub(r'[\s()\-]', '', str(v or ''))
+    if re.fullmatch(r'[6-9]\d{9}', p): p = '+91' + p
+    if not re.fullmatch(r'\+[1-9]\d{7,14}', p): fail(400, 'Enter a valid mobile number with country code.')
+    return p
+
+def field(data, key, minlen=1, maxlen=200):
+    v = str(data.get(key, '')).strip()
+    if not minlen <= len(v) <= maxlen: fail(400, f'Enter a valid {key.replace("_", " ")}.')
+    return v
+
+def connect():
+    if DATABASE_URL:
+        from dbcompat import PgConnection
+        return PgConnection(DATABASE_URL)
+    c = sqlite3.connect(str(DB), timeout=15, isolation_level=None)
+    c.row_factory = sqlite3.Row
+    c.execute('PRAGMA foreign_keys=ON'); c.execute('PRAGMA busy_timeout=15000')
+    return c
+@contextmanager
+def transaction(write=False):
+    c = connect()
+    try:
+        c.execute('BEGIN IMMEDIATE' if write else 'BEGIN')
+        yield c
+        c.commit()
+    except BaseException:
+        c.rollback(); raise
+    finally: c.close()
+
+def one(c,q,args=()): return c.execute(q,args).fetchone()
+def rows(c,q,args=()): return [dict(r) for r in c.execute(q,args).fetchall()]
+def public_user(r):
+    return {k:r[k] for k in ('id','name','email','phone','role','notify','active')}
+
+def init_db():
+    if not DATABASE_URL: DB.parent.mkdir(parents=True,exist_ok=True)
+    c=connect(); c.execute('PRAGMA journal_mode=WAL')
+    c.executescript('''
+    CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY,name TEXT NOT NULL,email TEXT UNIQUE COLLATE NOCASE NOT NULL,phone TEXT NOT NULL,pw TEXT NOT NULL,role TEXT NOT NULL CHECK(role IN ('customer','pandit','admin')),city TEXT NOT NULL DEFAULT '',specialty TEXT NOT NULL DEFAULT '',bio TEXT NOT NULL DEFAULT '',price INTEGER NOT NULL DEFAULT 0,public_call INTEGER NOT NULL DEFAULT 0,notify INTEGER NOT NULL DEFAULT 0,active INTEGER NOT NULL DEFAULT 1,demo INTEGER NOT NULL DEFAULT 0,created INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),expires INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS slots(id TEXT PRIMARY KEY,pandit_id TEXT NOT NULL REFERENCES users(id),start INTEGER NOT NULL,end INTEGER NOT NULL,reserved_by TEXT,UNIQUE(pandit_id,start),CHECK(end>start));
+    CREATE TABLE IF NOT EXISTS products(id TEXT PRIMARY KEY,name TEXT NOT NULL,description TEXT NOT NULL,contents TEXT NOT NULL,price INTEGER NOT NULL CHECK(price>=0),stock INTEGER NOT NULL CHECK(stock>=0),art TEXT NOT NULL DEFAULT 'puja',active INTEGER NOT NULL DEFAULT 1);
+    CREATE TABLE IF NOT EXISTS orders(id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),kind TEXT NOT NULL CHECK(kind IN ('appointment','product')),slot_id TEXT REFERENCES slots(id),status TEXT NOT NULL,mode TEXT NOT NULL,total INTEGER NOT NULL,expires INTEGER,created INTEGER NOT NULL,phone TEXT NOT NULL,notify INTEGER NOT NULL,address TEXT NOT NULL DEFAULT '',razorpay_order TEXT UNIQUE,payment_id TEXT UNIQUE);
+    CREATE TABLE IF NOT EXISTS items(order_id TEXT REFERENCES orders(id),product_id TEXT REFERENCES products(id),name TEXT NOT NULL,price INTEGER NOT NULL,qty INTEGER NOT NULL CHECK(qty>0),PRIMARY KEY(order_id,product_id));
+    CREATE TABLE IF NOT EXISTS outbox(id TEXT PRIMARY KEY,event_id TEXT NOT NULL,channel TEXT NOT NULL,payload TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending',attempts INTEGER NOT NULL DEFAULT 0,next_attempt INTEGER NOT NULL,last_error TEXT NOT NULL DEFAULT '',UNIQUE(event_id,channel));
+    CREATE TABLE IF NOT EXISTS chats(id TEXT PRIMARY KEY,customer_id TEXT NOT NULL REFERENCES users(id),pandit_id TEXT NOT NULL REFERENCES users(id),created INTEGER NOT NULL,UNIQUE(customer_id,pandit_id));
+    CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY,chat_id TEXT NOT NULL REFERENCES chats(id),sender_id TEXT NOT NULL REFERENCES users(id),body TEXT NOT NULL,created INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS payment_settings(id INTEGER PRIMARY KEY CHECK(id=1),gateway_key TEXT NOT NULL,upi_id TEXT NOT NULL DEFAULT '',merchant_name TEXT NOT NULL DEFAULT 'Vedora',qr TEXT NOT NULL DEFAULT '',advance_percent INTEGER NOT NULL DEFAULT 30,allow_offline INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS payments(id TEXT PRIMARY KEY,order_id TEXT NOT NULL REFERENCES orders(id),method TEXT NOT NULL CHECK(method IN ('online','manual')),amount INTEGER NOT NULL CHECK(amount>0),status TEXT NOT NULL,created INTEGER NOT NULL,expires INTEGER NOT NULL,gateway_order TEXT UNIQUE,gateway_payment TEXT UNIQUE,reference TEXT UNIQUE,upi_id TEXT NOT NULL DEFAULT '',merchant_name TEXT NOT NULL DEFAULT '',qr TEXT NOT NULL DEFAULT '');
+    CREATE INDEX IF NOT EXISTS payments_order ON payments(order_id,status);
+    CREATE INDEX IF NOT EXISTS slots_search ON slots(pandit_id,start,reserved_by);
+    CREATE INDEX IF NOT EXISTS orders_expiry ON orders(status,expires);
+    CREATE INDEX IF NOT EXISTS outbox_ready ON outbox(status,next_attempt);
+    CREATE INDEX IF NOT EXISTS messages_chat ON messages(chat_id,created);
+    '''); c.close()
+    with transaction(True) as c:
+        c.execute('INSERT OR IGNORE INTO payment_settings(id,gateway_key,allow_offline) VALUES(1,?,?)',(env('RAZORPAY_KEY_ID'),int(DEMO)))
+        if DEMO and not one(c,'SELECT id FROM users WHERE role="admin"'):
+            add_user(c,'admin-demo','Vedora Admin','admin@vedora.demo','+910000000001','VedoraAdmin123!','admin',demo=1)
+        if not DEMO and not one(c,'SELECT id FROM users WHERE role="admin"'):
+            email,pw=env('ADMIN_EMAIL'),env('ADMIN_PASSWORD')
+            if not email or len(pw)<12: raise RuntimeError('Set ADMIN_EMAIL and ADMIN_PASSWORD (12+ characters) with DEMO_MODE=0.')
+            add_user(c,uid(),'Vedora Admin',email,env('ADMIN_PHONE') or '+910000000001',pw,'admin')
+        if not DEMO and one(c,'SELECT id FROM users WHERE demo=1'):
+            raise RuntimeError('Use a fresh database for production; demo records are present.')
+        if DEMO and not one(c,'SELECT id FROM users WHERE id="pandit-demo"'):
+            add_user(c,'pandit-demo','Acharya Dev Sharma','pandit@vedora.demo','+910000000002','VedoraPandit123!','pandit','Mumbai','Vedic Puja, Griha Pravesh','Sample profile for demonstration. Register your own Pandit account to add real availability.',79900,0,0,1)
+            add_user(c,'customer-demo','Demo Customer','customer@vedora.demo','+910000000003','VedoraCustomer123!','customer',demo=1)
+            for d in range(1,8):
+                date=(datetime.now(IST)+timedelta(days=d)).date()
+                for h in (9,11,15,17):
+                    start=int(datetime.combine(date,datetime.min.time(),IST).replace(hour=h).timestamp())
+                    c.execute('INSERT INTO slots VALUES(?,?,?,?,NULL)',(uid(),'pandit-demo',start,start+3600))
+        if DEMO and not one(c,'SELECT id FROM products'):
+            for p in [('satyanarayan','Satyanarayan Puja Box','Everything for a peaceful Satyanarayan katha.','Roli, chawal, moli, kapoor, diya, incense, supari and puja essentials',89900,12,'satya'),('griha','Griha Pravesh Puja Box','A thoughtful collection for your new home.','Kalash, haldi, kumkum, sacred thread, havan samagri, diya and incense',149900,9,'griha'),('ganesh','Ganesh Puja Box','Simple essentials for daily or special Ganesh puja.','Kumkum, durva substitute listing, cotton wicks, diya, incense and roli',59900,15,'ganesh'),('havan','Havan Samagri Box','A curated set of ritual materials.','Havan samagri, ghee, camphor, sacred wood, moli and rice',119900,8,'havan')]:
+                c.execute('INSERT INTO products(id,name,description,contents,price,stock,art) VALUES(?,?,?,?,?,?,?)',p)
+
+def add_user(c,id,name,email,mobile,pw,role,city='',specialty='',bio='',price=0,public_call=0,notify=0,demo=0):
+    c.execute('INSERT INTO users(id,name,email,phone,pw,role,city,specialty,bio,price,public_call,notify,demo,created) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',(id,name,email,mobile,password_hash(pw),role,city,specialty,bio,price,public_call,notify,demo,now()))
+
+def me(req,c,roles=None,optional=False):
+    token=req.cookies.get('vedora_session','')
+    r=one(c,'SELECT u.* FROM users u JOIN sessions s ON s.user_id=u.id WHERE s.token=? AND s.expires>? AND u.active=1',(hashlib.sha256(token.encode()).hexdigest(),now())) if token else None
+    if not r:
+        if optional:return None
+        fail(401,'Please sign in first.')
+    if roles and r['role'] not in roles: fail(403,'You do not have access to this action.')
+    return r
+
+def login_response(c,r):
+    token=secrets.token_urlsafe(32)
+    c.execute('DELETE FROM sessions WHERE expires<=?',(now(),))
+    c.execute('INSERT INTO sessions VALUES(?,?,?)',(hashlib.sha256(token.encode()).hexdigest(),r['id'],now()+7*86400))
+    res=JSONResponse({'user':public_user(r)}); res.set_cookie('vedora_session',token,max_age=7*86400,httponly=True,secure=SECURE_COOKIE,samesite='strict',path='/'); return res
+
+def settings(c): return dict(one(c,'SELECT * FROM payment_settings WHERE id=1'))
+def online_enabled(cfg=None):
+    if STAGING: return False
+    key=(cfg or {}).get('gateway_key',env('RAZORPAY_KEY_ID'))
+    return bool(key and env('RAZORPAY_KEY_SECRET') and env('RAZORPAY_WEBHOOK_SECRET'))
+def payment_config(c):
+    cfg=settings(c)
+    return {'online':online_enabled(cfg),'key':cfg['gateway_key'] if online_enabled(cfg) else '', 'gateway_test':cfg['gateway_key'].startswith('rzp_test_'), 'manual':bool(cfg['upi_id'] or cfg['qr']), 'upi_id':cfg['upi_id'],'merchant_name':cfg['merchant_name'],'has_qr':bool(cfg['qr']),'advance_percent':cfg['advance_percent'],'offline':bool(cfg['allow_offline'])}
+def paid_total(c,id):return one(c,'SELECT coalesce(sum(amount),0) n FROM payments WHERE order_id=? AND status="paid"',(id,))['n']
+def payment_detail(p):
+    return {k:p[k] for k in ('id','method','amount','status','created','expires','reference','upi_id','merchant_name','qr','gateway_order')}
+def order_detail(c,o):
+    d={k:o[k] for k in ('id','kind','status','mode','total','created','expires','address','slot_id')}
+    paid=paid_total(c,o['id']); d['paid']=paid;d['balance']=max(0,o['total']-paid)
+    d['payment_status']='refund_review' if o['status']=='refund_required' else ('paid' if paid>=o['total'] else 'partially_paid' if paid else 'unpaid')
+    d['payments']=[payment_detail(p) for p in c.execute('SELECT * FROM payments WHERE order_id=? ORDER BY created DESC,rowid DESC',(o['id'],))]
+    if o['slot_id']:
+        st=one(c,'SELECT s.start,s.end,u.name AS pandit,u.id AS pandit_id FROM slots s JOIN users u ON u.id=s.pandit_id WHERE s.id=?',(o['slot_id'],))
+        d['appointment']=dict(st) if st else None
+    d['items']=rows(c,'SELECT product_id,name,price,qty FROM items WHERE order_id=?',(o['id'],))
+    return d
+
+def enqueue(c,o,event):
+    d=order_detail(c,o); d.pop('payments',None); user=one(c,'SELECT name,demo FROM users WHERE id=?',(o['user_id'],)); d['customer_name']=user['name']; d['phone']=o['phone']; d['notification_consent']=bool(o['notify']); d['demo']=bool(user['demo'])
+    eid=event+':'+o['id']; payload={'id':eid,'event':event,'created_at':now(),'data':d}
+    for ch in (['webhook','sms','whatsapp'] if o['notify'] and not user['demo'] else ['webhook']):
+        c.execute('INSERT OR IGNORE INTO outbox(id,event_id,channel,payload,next_attempt) VALUES(?,?,?,?,?)',(uid(),eid,ch,json.dumps(payload),now()))
+
+def release(c,o,status='expired'):
+    if o['status']!='pending':return
+    if o['slot_id']: c.execute('UPDATE slots SET reserved_by=NULL WHERE id=? AND reserved_by=?',(o['slot_id'],o['id']))
+    for i in rows(c,'SELECT product_id,qty FROM items WHERE order_id=?',(o['id'],)):
+        c.execute('UPDATE products SET stock=stock+? WHERE id=?',(i['qty'],i['product_id']))
+    c.execute('UPDATE orders SET status=? WHERE id=?',(status,o['id']))
+    c.execute('UPDATE payments SET status="expired" WHERE order_id=? AND status IN ("creating","pending","review")',(o['id'],))
+
+def expire(c):
+    for o in c.execute('SELECT * FROM orders WHERE status="pending" AND expires<=?',(now(),)).fetchall():release(c,o)
+    c.execute('UPDATE payments SET status="expired" WHERE status IN ("creating","pending","review") AND expires<=?',(now(),))
+
+def confirm(c,o,payment_id=None):
+    if o['status']=='confirmed':return
+    if o['status']!='pending':return
+    c.execute('UPDATE orders SET status="confirmed",expires=NULL,payment_id=? WHERE id=?',(payment_id,o['id']))
+    enqueue(c,one(c,'SELECT * FROM orders WHERE id=?',(o['id'],)), 'appointment.confirmed' if o['kind']=='appointment' else 'product.order.confirmed')
+
+def record_payment(c,p,external_id=None):
+    if p['status']=='paid':return
+    if p['status']=='refund_review':return
+    o=one(c,'SELECT * FROM orders WHERE id=?',(p['order_id'],))
+    if o['status']=='pending' and o['expires']<=now():release(c,o);o=one(c,'SELECT * FROM orders WHERE id=?',(o['id'],))
+    # A late or excess payment is retained for manual refund review, never assigned to a second customer.
+    if o['status'] not in ('pending','confirmed') or paid_total(c,o['id'])+p['amount']>o['total']:
+        c.execute('UPDATE payments SET status="refund_review",gateway_payment=? WHERE id=?',(external_id,p['id']))
+        if o['status']!='confirmed':c.execute('UPDATE orders SET status="refund_required" WHERE id=?',(o['id'],))
+        enqueue(c,one(c,'SELECT * FROM orders WHERE id=?',(o['id'],)),'payment.refund_review');return
+    c.execute('UPDATE payments SET status="paid",gateway_payment=? WHERE id=?',(external_id,p['id']))
+    if o['status']=='pending':confirm(c,o,external_id)
+    else:enqueue(c,one(c,'SELECT * FROM orders WHERE id=?',(o['id'],)),'payment.balance.received')
+
+def accept_capture(c,p):
+    pay=one(c,'SELECT * FROM payments WHERE gateway_order=?',(p.get('order_id'),))
+    if not pay:return False
+    if p.get('status')!='captured' or p.get('currency')!='INR' or p.get('amount')!=pay['amount'] or not p.get('id'):fail(400,'Payment details do not match the order.')
+    if pay['gateway_payment'] and pay['gateway_payment']!=p['id']:fail(409,'Different payment already recorded.')
+    record_payment(c,pay,p['id']);return True
+
+def start_payment(c,o,mode,choice,cfg):
+    if mode not in ('online','manual'):fail(400,'Choose a payment method.')
+    if mode=='online' and not online_enabled(cfg):fail(503,'Online payment is not configured.')
+    if mode=='manual' and not (cfg['upi_id'] or cfg['qr']):fail(503,'Direct UPI payment is not configured.')
+    if o['status'] not in ('pending','confirmed'):fail(409,'This order is no longer payable.')
+    if one(c,'SELECT id FROM payments WHERE order_id=? AND status IN ("creating","pending","review")',(o['id'],)):fail(409,'A payment is already in progress. View your order.')
+    balance=o['total']-paid_total(c,o['id'])
+    if balance<=0:fail(409,'This order is already paid.')
+    amount=balance
+    if choice=='advance' and balance==o['total']:
+        amount=min(balance,max(100,(balance*cfg['advance_percent']+99)//100))
+    expires=o['expires'] if o['status']=='pending' else now()+HOLD
+    id=uid()
+    c.execute('INSERT INTO payments(id,order_id,method,amount,status,created,expires,upi_id,merchant_name,qr) VALUES(?,?,?,?,?,?,?,?,?,?)',(id,o['id'],mode,amount,'creating' if mode=='online' else 'pending',now(),expires,cfg['upi_id'] if mode=='manual' else '',cfg['merchant_name'],cfg['qr'] if mode=='manual' else ''))
+    return dict(one(c,'SELECT * FROM payments WHERE id=?',(id,)))
+
+def payment_response(pay,cfg,customer):
+    if pay['method']=='manual':return {'id':pay['order_id'],'status':'pending','manual':payment_detail(pay)}
+    try:
+        res=requests.post('https://api.razorpay.com/v1/orders',auth=(cfg['gateway_key'],env('RAZORPAY_KEY_SECRET')),json={'amount':pay['amount'],'currency':'INR','receipt':pay['id'],'notes':{'vedora_order':pay['order_id']}},timeout=12);res.raise_for_status();ro=res.json()['id']
+    except Exception:
+        with transaction(True) as c:
+            c.execute('UPDATE payments SET status="failed" WHERE id=?',(pay['id'],));o=one(c,'SELECT * FROM orders WHERE id=?',(pay['order_id'],));release(c,o,'cancelled')
+        fail(502,'Payment gateway unavailable. Try again.')
+    with transaction(True) as c:
+        c.execute('UPDATE payments SET gateway_order=?,status=CASE WHEN status="creating" THEN "pending" ELSE status END WHERE id=?',(ro,pay['id']))
+    return {'id':pay['order_id'],'status':'pending','payment_id':pay['id'],'checkout':{'key':cfg['gateway_key'],'order_id':ro,'amount':pay['amount'],'currency':'INR','name':'Vedora','prefill':customer}}
+
+def deliver(ch,payload):
+    if STAGING: return False, 'Staging: no external message or webhook sent'
+    d=payload['data']; event=payload['event']
+    if ch=='webhook':
+        url,secret=env('OUTBOUND_WEBHOOK_URL'),env('OUTBOUND_WEBHOOK_SECRET')
+        if not url or not secret:return False,'Webhook URL/signing secret not configured'
+        if not url.startswith('https://'):raise RuntimeError('Webhook must use HTTPS')
+        raw=json.dumps(payload,separators=(',',':')).encode(); signature=hmac.new(secret.encode(),raw,hashlib.sha256).hexdigest()
+        requests.post(url,data=raw,headers={'Content-Type':'application/json','X-Vedora-Signature':signature,'X-Vedora-Event-Id':payload['id']},timeout=10).raise_for_status(); return True,''
+    sid,token=env('TWILIO_ACCOUNT_SID'),env('TWILIO_AUTH_TOKEN')
+    sender=env('TWILIO_SMS_FROM') if ch=='sms' else env('TWILIO_WHATSAPP_FROM')
+    if not sid or not token or not sender:return False,f'{ch} credentials not configured'
+    if event=='payment.refund_review':return True,'' # exception is handled by admin, no misleading confirmation
+    ref=d['id'][:8].upper()
+    if d.get('appointment'):
+        a=d['appointment']; service='Appointment with '+a['pandit']; date=datetime.fromtimestamp(a['start'],IST).strftime('%d %b %Y, %I:%M %p IST')
+    else:service='Puja box order'; date='Order placed'
+    body=f'Vedora: {service} confirmed. {date}. Paid INR {d["paid"]/100:.2f}; balance INR {d["balance"]/100:.2f}. Reference {ref}.'
+    if event=='payment.balance.received':body=f'Vedora: balance payment received for {ref}. Outstanding INR {d["balance"]/100:.2f}.'
+    data={'From':sender,'To':d['phone'],'Body':body}
+    if ch=='whatsapp':
+        content=env('TWILIO_WHATSAPP_TEMPLATE_SID')
+        if not content:return False,'Approved WhatsApp template SID not configured'
+        data={'From':sender if sender.startswith('whatsapp:') else 'whatsapp:'+sender,'To':'whatsapp:'+d['phone'],'ContentSid':content,'ContentVariables':json.dumps({'1':d['customer_name'],'2':service,'3':date,'4':ref})}
+    requests.post(f'https://api.twilio.com/2010-04-01/Accounts/{quote(sid,safe="")}/Messages.json',auth=(sid,token),data=data,timeout=10).raise_for_status(); return True,''
+
+def process_outbox():
+    with transaction(True) as c:
+        expire(c)
+        c.execute('UPDATE outbox SET status="pending" WHERE status="sending" AND next_attempt<=?',(now(),))
+        job=one(c,'SELECT * FROM outbox WHERE status="pending" AND next_attempt<=? ORDER BY next_attempt LIMIT 1',(now(),))
+        if not job:return
+        c.execute('UPDATE outbox SET status="sending",next_attempt=? WHERE id=?',(now()+90,job['id']))
+    try:
+        sent,reason=deliver(job['channel'],json.loads(job['payload']))
+        with transaction(True) as c:
+            c.execute('UPDATE outbox SET status=?,last_error=?,next_attempt=?,attempts=attempts+? WHERE id=?',('sent' if sent else 'pending',reason,now()+300,1 if sent else 0,job['id']))
+    except Exception as e:
+        # Avoid logging credentials or recipient info from provider response.
+        attempts=job['attempts']+1
+        with transaction(True) as c:
+            c.execute('UPDATE outbox SET status=?,last_error=?,attempts=?,next_attempt=? WHERE id=?',('failed' if attempts>=8 else 'pending',type(e).__name__,attempts,now()+min(3600,30*2**attempts),job['id']))
+
+def worker():
+    while not STOP.is_set():
+        try:process_outbox()
+        except Exception:pass
+        STOP.wait(2)
+
+@asynccontextmanager
+async def lifespan(app):
+    init_db(); STOP.clear(); t=threading.Thread(target=worker,daemon=True);t.start()
+    yield
+    STOP.set();t.join(timeout=12)
+
+app=FastAPI(title='Vedora',lifespan=lifespan)
+@app.middleware('http')
+async def security(req,call_next):
+    if req.method not in ('GET','HEAD','OPTIONS') and req.url.path!='/api/razorpay/webhook':
+        origin=req.headers.get('origin')
+        # Same-origin browser requests only; command-line clients have no Origin.
+        allowed=env('PUBLIC_ORIGIN') or env('RENDER_EXTERNAL_URL') or str(req.base_url).rstrip('/')
+        if origin and origin!=allowed:return JSONResponse({'detail':'Cross-origin request rejected.'},status_code=403)
+        if req.headers.get('sec-fetch-site')=='cross-site':return JSONResponse({'detail':'Cross-site request rejected.'},status_code=403)
+    res=await call_next(req)
+    res.headers['X-Content-Type-Options']='nosniff';res.headers['Referrer-Policy']='strict-origin-when-cross-origin';res.headers['X-Frame-Options']='DENY'
+    if req.url.path.startswith('/api/'):res.headers['Cache-Control']='no-store'
+    return res
+
+@app.get('/api/config')
+def config():
+    with transaction() as c:return {**payment_config(c),'demo':DEMO,'staging':STAGING,'support_phone':'' if STAGING else env('SUPPORT_PHONE'),'support_whatsapp':'' if STAGING else env('SUPPORT_WHATSAPP')}
+@app.get('/api/me')
+def get_me(req:Request):
+    with transaction() as c:
+        r=me(req,c,optional=True);return {'user':public_user(r) if r else None}
+@app.post('/api/register')
+def register(data:dict):
+    role=data.get('role','customer')
+    if STAGING:
+        if not re.fullmatch(r'[a-zA-Z0-9._-]{1,60}@example\.test', str(data.get('email',''))): fail(400, 'Staging only: use a fictional email ending @example.test.')
+        data={**data, 'name': 'Test Pandit' if role=='pandit' else 'Test Customer', 'phone': '+910000000004', 'notify':False, 'public_call':False, 'city':'Mumbai (test)', 'specialty':'Sample puja', 'bio':'Sample test profile.'}
+    if role not in ('customer','pandit'):fail(400,'Invalid account type.')
+    name=field(data,'name',2,80);email=field(data,'email',5,150).lower();pw=field(data,'password',8,128);mobile=phone(data.get('phone'))
+    if not re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+',email):fail(400,'Enter a valid email.')
+    city=field(data,'city',2,100) if role=='pandit' else '';specialty=field(data,'specialty',2,160) if role=='pandit' else ''
+    price=money(data.get('price',0))*100 if role=='pandit' else 0
+    if role=='pandit' and not 100<=price<=10000000:fail(400,'Enter a price between INR 1 and 100,000.')
+    id=uid()
+    with transaction(True) as c:
+        if STAGING and one(c,'SELECT count(*) n FROM users')['n']>=250: fail(429,'Demo account limit reached.')
+        if one(c,'SELECT id FROM users WHERE email=?',(email,)):fail(409,'This email is already registered.')
+        add_user(c,id,name,email,mobile,pw,role,city,specialty,str(data.get('bio',''))[:500],price,int(role=='pandit' and data.get('public_call') is True),int(data.get('notify') is True))
+        return login_response(c,one(c,'SELECT * FROM users WHERE id=?',(id,)))
+@app.post('/api/login')
+def login(data:dict):
+    email=field(data,'email',3,150).lower();pw=field(data,'password',1,128)
+    with transaction(True) as c:
+        r=one(c,'SELECT * FROM users WHERE email=? AND active=1',(email,))
+        if not r or not password_ok(pw,r['pw']):fail(401,'Incorrect email or password.')
+        return login_response(c,r)
+@app.post('/api/logout')
+def logout(req:Request):
+    with transaction(True) as c:c.execute('DELETE FROM sessions WHERE token=?',(hashlib.sha256(req.cookies.get('vedora_session','').encode()).hexdigest(),))
+    res=JSONResponse({'ok':True});res.delete_cookie('vedora_session',path='/');return res
+@app.get('/api/pandits')
+def pandits():
+    with transaction(True) as c:
+        expire(c)
+        return rows(c,'SELECT u.id,u.name,u.city,u.specialty,u.bio,u.price,u.demo,CASE WHEN u.public_call=1 THEN u.phone ELSE NULL END AS phone,(SELECT count(*) FROM slots s WHERE s.pandit_id=u.id AND s.start>? AND s.reserved_by IS NULL) AS free_slots FROM users u WHERE u.role="pandit" AND u.active=1 ORDER BY u.demo,u.created DESC',(now(),))
+@app.get('/api/pandits/{id}/slots')
+def slots(id:str):
+    with transaction(True) as c:
+        expire(c)
+        return rows(c,'SELECT s.id,s.start,s.end FROM slots s JOIN users u ON u.id=s.pandit_id WHERE s.pandit_id=? AND s.start>? AND s.reserved_by IS NULL AND u.active=1 ORDER BY s.start',(id,now()))
+@app.get('/api/products')
+def products():
+    with transaction(True) as c:expire(c);return rows(c,'SELECT * FROM products WHERE active=1 ORDER BY name')
+@app.get('/api/pandit/dashboard')
+def pandit_dashboard(req:Request):
+    with transaction(True) as c:
+        u=me(req,c,('pandit',));expire(c)
+        ss=rows(c,'SELECT s.*,o.status,o.user_id,u.name AS customer,u.phone AS customer_phone FROM slots s LEFT JOIN orders o ON o.id=s.reserved_by LEFT JOIN users u ON u.id=o.user_id WHERE s.pandit_id=? AND s.end>? ORDER BY s.start',(u['id'],now()-86400*7))
+        for s in ss:
+            if s['status']!='confirmed':s['customer']=None;s['customer_phone']=None
+        return {'slots':ss,'profile':{k:u[k] for k in ('name','city','specialty','bio','price','public_call')}}
+@app.post('/api/pandit/slots')
+def add_slot(req:Request,data:dict):
+    try:
+        dt=datetime.fromisoformat(field(data,'start',16,40));dt=dt.replace(tzinfo=IST) if dt.tzinfo is None else dt
+        start=int(dt.timestamp());duration=money(data.get('duration',60))
+    except (ValueError,OverflowError):fail(400,'Invalid date and time.')
+    end=start+duration*60
+    if start<=now() or start>now()+366*86400 or duration not in (15,30,45,60,90,120,180):fail(400,'Choose a future date and supported duration.')
+    with transaction(True) as c:
+        u=me(req,c,('pandit',));expire(c)
+        if one(c,'SELECT id FROM slots WHERE pandit_id=? AND start<? AND end>?',(u['id'],end,start)):fail(409,'This time overlaps an existing slot.')
+        c.execute('INSERT INTO slots VALUES(?,?,?,?,NULL)',(uid(),u['id'],start,end));return {'ok':True}
+@app.delete('/api/pandit/slots/{id}')
+def delete_slot(req:Request,id:str):
+    with transaction(True) as c:
+        u=me(req,c,('pandit',));expire(c)
+        if not c.execute('DELETE FROM slots WHERE id=? AND pandit_id=? AND reserved_by IS NULL AND NOT EXISTS(SELECT 1 FROM orders WHERE slot_id=slots.id)',(id,u['id'])).rowcount:fail(409,'Slot is reserved or has booking history.')
+        return {'ok':True}
+@app.post('/api/orders')
+def create_order(req:Request,data:dict):
+    kind=data.get('kind');mode=data.get('mode','offline')
+    if STAGING:
+        if mode!='offline': fail(400,'Staging only: no money is collected.')
+        data={**data, 'address':'Fictional staging address; no shipping.', 'notify':False}
+    if kind not in ('appointment','product') or mode not in ('offline','online','manual'):fail(400,'Invalid order type.')
+    id=uid();created=now();hold_until=created+HOLD
+    with transaction(True) as c:
+        u=me(req,c,('customer',));expire(c);cfg=settings(c);slot_id=None;total=0;items=[];address=''
+        if mode=='offline' and not cfg['allow_offline']:fail(400,'Pay later is not enabled.')
+        if kind=='appointment':
+            slot_id=field(data,'slot_id',1,64)
+            s=one(c,'SELECT s.*,u.price,u.active FROM slots s JOIN users u ON u.id=s.pandit_id WHERE s.id=? AND s.start>?',(slot_id,created))
+            if not s or s['reserved_by'] or not s['active']:fail(409,'This slot is no longer available. Choose another time.')
+            total=s['price'];hold_until=min(hold_until,s['start']);c.execute('UPDATE slots SET reserved_by=? WHERE id=? AND reserved_by IS NULL',(id,slot_id))
+        else:
+            address=field(data,'address',10,500);raw=data.get('items')
+            if not isinstance(raw,list) or not 1<=len(raw)<=30:fail(400,'Your cart is empty or too large.')
+            quantities={}
+            for i in raw:
+                if not isinstance(i,dict):fail(400,'Invalid cart.')
+                p=field(i,'product_id',1,64);q=money(i.get('qty',0));quantities[p]=quantities.get(p,0)+q
+                if q<1 or quantities[p]>100:fail(400,'Invalid quantity.')
+            for pid,q in quantities.items():
+                p=one(c,'SELECT * FROM products WHERE id=? AND active=1',(pid,))
+                if not p or p['stock']<q:fail(409,'A puja box is out of stock. Update your cart.')
+                c.execute('UPDATE products SET stock=stock-? WHERE id=?',(q,pid));total+=p['price']*q;items.append((id,pid,p['name'],p['price'],q))
+        if total<100:fail(400,'Invalid order amount.')
+        c.execute('INSERT INTO orders(id,user_id,kind,slot_id,status,mode,total,expires,created,phone,notify,address) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',(id,u['id'],kind,slot_id,'pending',mode,total,hold_until,created,u['phone'],int(data.get('notify',bool(u['notify'])) is True),address))
+        c.executemany('INSERT INTO items VALUES(?,?,?,?,?)',items)
+        o=one(c,'SELECT * FROM orders WHERE id=?',(id,))
+        if mode=='offline':confirm(c,o);return {'id':id,'status':'confirmed'}
+        pay=start_payment(c,o,mode,data.get('payment_choice','full'),cfg)
+        customer={'name':u['name'],'email':u['email'],'contact':u['phone']}
+    return payment_response(pay,cfg,customer)
+@app.get('/api/orders')
+def my_orders(req:Request):
+    with transaction(True) as c:
+        u=me(req,c,('customer',));expire(c);return [order_detail(c,o) for o in c.execute('SELECT * FROM orders WHERE user_id=? ORDER BY created DESC',(u['id'],)).fetchall()]
+@app.get('/api/orders/{id}')
+def get_order(req:Request,id:str):
+    with transaction(True) as c:
+        u=me(req,c,('customer',));expire(c);o=one(c,'SELECT * FROM orders WHERE id=? AND user_id=?',(id,u['id']))
+        if not o:fail(404,'Order not found.')
+        return order_detail(c,o)
+@app.post('/api/orders/{id}/pay')
+def pay_order(req:Request,id:str,data:dict):
+    with transaction(True) as c:
+        u=me(req,c,('customer',));expire(c);o=one(c,'SELECT * FROM orders WHERE id=? AND user_id=?',(id,u['id']))
+        if not o:fail(404,'Order not found.')
+        cfg=settings(c);pay=start_payment(c,o,data.get('mode'),'full',cfg);customer={'name':u['name'],'email':u['email'],'contact':u['phone']}
+    return payment_response(pay,cfg,customer)
+@app.post('/api/orders/{id}/manual/{pid}')
+def manual_submit(req:Request,id:str,pid:str,data:dict):
+    ref=field(data,'reference',6,80).upper()
+    if not re.fullmatch(r'[A-Z0-9-]+',ref):fail(400,'Enter the UPI transaction reference.')
+    with transaction(True) as c:
+        u=me(req,c,('customer',));expire(c);o=one(c,'SELECT * FROM orders WHERE id=? AND user_id=?',(id,u['id']));p=one(c,'SELECT * FROM payments WHERE id=? AND order_id=? AND method="manual"',(pid,id))
+        if not o or not p:fail(404,'Payment not found.')
+        if p['status']!='pending':fail(409,'Payment no longer accepts a reference.')
+        if one(c,'SELECT id FROM payments WHERE reference=?',(ref,)):fail(409,'This reference has already been submitted.')
+        end=now()+24*3600
+        if o['slot_id'] and o['status']=='pending':end=min(end,one(c,'SELECT start FROM slots WHERE id=?',(o['slot_id'],))['start'])
+        c.execute('UPDATE payments SET reference=?,status="review",expires=? WHERE id=?',(ref,end,pid))
+        if o['status']=='pending':c.execute('UPDATE orders SET expires=? WHERE id=?',(end,id))
+        return order_detail(c,one(c,'SELECT * FROM orders WHERE id=?',(id,)))
+@app.post('/api/orders/{id}/verify')
+def verify(req:Request,id:str,data:dict):
+    pid=field(data,'razorpay_payment_id',1,100);rid=field(data,'razorpay_order_id',1,100);sig=field(data,'razorpay_signature',1,128)
+    with transaction() as c:
+        u=me(req,c,('customer',));o=one(c,'SELECT * FROM orders WHERE id=? AND user_id=?',(id,u['id']));pay=one(c,'SELECT * FROM payments WHERE order_id=? AND gateway_order=?',(id,rid));cfg=settings(c)
+        if not o or not pay:fail(404,'Payment order not found.')
+    expected=hmac.new(env('RAZORPAY_KEY_SECRET').encode(),(rid+'|'+pid).encode(),hashlib.sha256).hexdigest()
+    if not online_enabled(cfg) or not hmac.compare_digest(expected,sig):fail(400,'Invalid payment signature.')
+    try:
+        r=requests.get('https://api.razorpay.com/v1/payments/'+quote(pid,safe=''),auth=(cfg['gateway_key'],env('RAZORPAY_KEY_SECRET')),timeout=10);r.raise_for_status();p=r.json()
+    except Exception:fail(502,'Payment verification is pending. Check your orders shortly.')
+    if p.get('status')=='captured':
+        with transaction(True) as c:accept_capture(c,p)
+    return get_order(req,id)
+@app.post('/api/razorpay/webhook')
+async def razorpay_webhook(req:Request):
+    if STAGING: fail(403,'Live webhooks disabled in staging.')
+    raw=await req.body();secret=env('RAZORPAY_WEBHOOK_SECRET')
+    if not secret or not hmac.compare_digest(hmac.new(secret.encode(),raw,hashlib.sha256).hexdigest(),req.headers.get('X-Razorpay-Signature','')):fail(400,'Invalid webhook signature.')
+    try:payload=json.loads(raw)
+    except ValueError:fail(400,'Invalid JSON.')
+    if payload.get('event')=='payment.captured':
+        p=payload.get('payload',{}).get('payment',{}).get('entity',{})
+        with transaction(True) as c:accept_capture(c,p)
+    return {'ok':True}
+@app.post('/api/chat/start')
+def chat_start(req:Request,data:dict):
+    pid=field(data,'pandit_id',1,64)
+    with transaction(True) as c:
+        u=me(req,c,('customer',));p=one(c,'SELECT id FROM users WHERE id=? AND role="pandit" AND active=1',(pid,))
+        if not p:fail(404,'Pandit not available.')
+        c.execute('INSERT OR IGNORE INTO chats VALUES(?,?,?,?)',(uid(),u['id'],pid,now()));return {'id':one(c,'SELECT id FROM chats WHERE customer_id=? AND pandit_id=?',(u['id'],pid))['id']}
+@app.get('/api/chats')
+def chats(req:Request):
+    with transaction() as c:
+        u=me(req,c,('customer','pandit'))
+        return rows(c,'SELECT ch.id,CASE WHEN ch.customer_id=? THEN p.name ELSE cu.name END AS name,(SELECT body FROM messages m WHERE m.chat_id=ch.id ORDER BY created DESC,rowid DESC LIMIT 1) AS latest FROM chats ch JOIN users cu ON cu.id=ch.customer_id JOIN users p ON p.id=ch.pandit_id WHERE ch.customer_id=? OR ch.pandit_id=? ORDER BY ch.created DESC',(u['id'],u['id'],u['id']))
+def chat_access(c,req,id):
+    u=me(req,c,('customer','pandit'))
+    if not one(c,'SELECT id FROM chats WHERE id=? AND (customer_id=? OR pandit_id=?)',(id,u['id'],u['id'])):fail(404,'Conversation not found.')
+    return u
+@app.get('/api/chats/{id}')
+def messages(req:Request,id:str):
+    with transaction() as c:
+        u=chat_access(c,req,id);return rows(c,'SELECT id,body,created,sender_id=? AS mine FROM messages WHERE chat_id=? ORDER BY created,rowid LIMIT 500',(u['id'],id))
+@app.post('/api/chats/{id}')
+def send_message(req:Request,id:str,data:dict):
+    body=field(data,'body',1,2000)
+    if STAGING and body not in ('Namaste, is this slot available?', 'Yes, the slot is available.', 'What is included in the puja?', 'Thank you.'): fail(400,'Please use one of the fictional sample messages in staging.')
+    with transaction(True) as c:
+        u=chat_access(c,req,id);c.execute('INSERT INTO messages VALUES(?,?,?,?,?)',(uid(),id,u['id'],body,now()));return {'ok':True}
+@app.get('/api/admin')
+def admin(req:Request):
+    with transaction(True) as c:
+        me(req,c,('admin',));expire(c)
+        os_=rows(c,'SELECT o.id,o.kind,o.status,o.mode,o.total,o.created,u.name AS customer,(SELECT coalesce(sum(amount),0) FROM payments WHERE order_id=o.id AND status="paid") AS paid,o.payment_id,s.start,p.name AS pandit FROM orders o JOIN users u ON u.id=o.user_id LEFT JOIN slots s ON s.id=o.slot_id LEFT JOIN users p ON p.id=s.pandit_id ORDER BY o.created DESC LIMIT 200')
+        return {'orders':os_,'refund_reviews':rows(c,'SELECT id,order_id,method,amount,reference,gateway_payment,status FROM payments WHERE status="refund_review" ORDER BY created DESC'),'manual_payments':rows(c,'SELECT p.id,p.order_id,p.amount,p.reference,p.status,p.created,u.name AS customer FROM payments p JOIN orders o ON o.id=p.order_id JOIN users u ON u.id=o.user_id WHERE p.method="manual" AND p.reference IS NOT NULL ORDER BY p.created DESC'),'products':rows(c,'SELECT * FROM products ORDER BY name'),'users':rows(c,'SELECT id,name,email,role,city,active,demo FROM users WHERE role!="admin" ORDER BY created DESC'),'notifications':rows(c,'SELECT id,event_id,channel,status,attempts,last_error FROM outbox ORDER BY rowid DESC LIMIT 100'),'metrics':{'bookings':one(c,'SELECT count(*) n FROM orders WHERE kind="appointment" AND status="confirmed"')['n'],'product_orders':one(c,'SELECT count(*) n FROM orders WHERE kind="product" AND status="confirmed"')['n'],'pandits':one(c,'SELECT count(*) n FROM users WHERE role="pandit" AND active=1')['n'],'paid':one(c,'SELECT coalesce(sum(amount),0) n FROM payments WHERE status="paid"')['n']}}
+@app.get('/api/admin/payment-settings')
+def admin_payment_settings(req:Request):
+    with transaction() as c:
+        me(req,c,('admin',));return {**settings(c),'gateway_secrets_configured':bool(env('RAZORPAY_KEY_SECRET') and env('RAZORPAY_WEBHOOK_SECRET'))}
+@app.post('/api/admin/payment-settings')
+def save_payment_settings(req:Request,data:dict):
+    if STAGING: fail(403,'Real payment configuration is disabled in staging.')
+    key=str(data.get('gateway_key','')).strip();upi=str(data.get('upi_id','')).strip();name=field(data,'merchant_name',2,80);advance=money(data.get('advance_percent',30))
+    if key and not re.fullmatch(r'rzp_(test|live)_[A-Za-z0-9]{5,64}',key):fail(400,'Enter a valid Razorpay Key ID.')
+    if upi and not re.fullmatch(r'[A-Za-z0-9._-]{2,100}@[A-Za-z0-9._-]{2,50}',upi):fail(400,'Enter a valid UPI ID.')
+    if not 1<=advance<=99:fail(400,'Advance must be 1 to 99 percent.')
+    with transaction(True) as c:
+        me(req,c,('admin',));expire(c);old=settings(c);qr=old['qr']
+        if key!=old['gateway_key'] and one(c,'SELECT id FROM payments WHERE method="online" AND status IN ("creating","pending")'):fail(409,'Wait for pending gateway payments before changing the key.')
+        if data.get('remove_qr') is True:qr=''
+        if data.get('qr'):
+            try:
+                encoded=str(data['qr']);
+                if len(encoded)>2_700_000:raise ValueError()
+                raw=base64.b64decode(encoded.split(',',1)[1],validate=True)
+                if len(raw)>2_000_000:raise ValueError()
+                im=Image.open(io.BytesIO(raw))
+                if im.format not in ('PNG','JPEG','WEBP') or im.width*im.height>16_000_000:raise ValueError()
+                im.thumbnail((1024,1024));buf=io.BytesIO();im.convert('RGB').save(buf,format='PNG');qr='data:image/png;base64,'+base64.b64encode(buf.getvalue()).decode()
+            except Exception:fail(400,'Upload a PNG, JPG or WebP QR image under 2 MB.')
+        c.execute('UPDATE payment_settings SET gateway_key=?,upi_id=?,merchant_name=?,qr=?,advance_percent=?,allow_offline=? WHERE id=1',(key,upi,name,qr,advance,int(data.get('allow_offline') is True)))
+        return {'ok':True,**payment_config(c)}
+@app.get('/api/payment-qr')
+def payment_qr():
+    from fastapi.responses import Response
+    with transaction() as c:
+        qr=settings(c)['qr']
+        if not qr:fail(404,'No QR configured.')
+        return Response(base64.b64decode(qr.split(',',1)[1]),media_type='image/png',headers={'Cache-Control':'no-store'})
+@app.post('/api/admin/payments/{id}/review')
+def review_payment(req:Request,id:str,data:dict):
+    with transaction(True) as c:
+        me(req,c,('admin',));expire(c);p=one(c,'SELECT * FROM payments WHERE id=? AND method="manual"',(id,))
+        if not p or p['status'] not in ('review','expired') or not p['reference']:fail(409,'No submitted payment awaiting review.')
+        o=one(c,'SELECT * FROM orders WHERE id=?',(p['order_id'],))
+        if data.get('approve') is True:
+            if data.get('bank_verified') is not True:fail(400,'Verify the amount and reference in your bank first.')
+            record_payment(c,p)
+        else:
+            c.execute('UPDATE payments SET status="rejected" WHERE id=?',(id,));release(c,o,'cancelled')
+        return {'ok':True}
+
+@app.post('/api/admin/products')
+def save_product(req:Request,data:dict):
+    name=field(data,'name',2,100);desc=field(data,'description',2,250);contents=field(data,'contents',2,500);price=money(data.get('price'))*100;stock=money(data.get('stock'))
+    if not 100<=price<=100000000 or not 0<=stock<=1000000:fail(400,'Invalid price or stock.')
+    id=str(data.get('id') or uid());art=data.get('art','puja');art=art if art in ('puja','satya','griha','ganesh','havan') else 'puja'
+    with transaction(True) as c:
+        me(req,c,('admin',));expire(c)
+        existing=one(c,'SELECT id FROM products WHERE id=?',(id,))
+        if existing and one(c,'SELECT i.order_id FROM items i JOIN orders o ON o.id=i.order_id WHERE i.product_id=? AND o.status="pending"',(id,)):fail(409,'Wait for pending checkout reservations before editing this product.')
+        c.execute('INSERT INTO products VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,description=excluded.description,contents=excluded.contents,price=excluded.price,stock=excluded.stock,art=excluded.art,active=excluded.active',(id,name,desc,contents,price,stock,art,int(data.get('active',True) is True)));return {'ok':True}
+@app.post('/api/admin/users/{id}')
+def toggle_user(req:Request,id:str,data:dict):
+    with transaction(True) as c:
+        me(req,c,('admin',));c.execute('UPDATE users SET active=? WHERE id=? AND role!="admin"',(int(data.get('active') is True),id));return {'ok':True}
+@app.post('/api/admin/notifications/{id}/retry')
+def retry(req:Request,id:str):
+    with transaction(True) as c:
+        me(req,c,('admin',));c.execute('UPDATE outbox SET status="pending",next_attempt=?,attempts=0 WHERE id=? AND status="failed"',(now(),id));return {'ok':True}
+
+@app.get('/healthz')
+def health():
+    with transaction() as c: one(c,'SELECT 1 AS ready')
+    return {'status':'ok','database':'postgresql' if DATABASE_URL else 'sqlite','staging':STAGING}
+
+app.mount('/static',StaticFiles(directory=ROOT/'static'),name='static')
+@app.get('/')
+def homepage():return FileResponse(ROOT/'static'/'index.html')
+@app.get('/manifest.webmanifest')
+def manifest():return FileResponse(ROOT/'static'/'manifest.webmanifest',media_type='application/manifest+json')
+@app.get('/sw.js')
+def service_worker():return FileResponse(ROOT/'static'/'sw.js',media_type='application/javascript',headers={'Cache-Control':'no-cache'})
