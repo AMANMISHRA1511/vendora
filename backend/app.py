@@ -4,19 +4,29 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from pathlib import Path
 from contextlib import contextmanager, asynccontextmanager
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 import requests
 import base64, io
 from PIL import Image
 from fastapi import FastAPI, Request, HTTPException
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 try:
     from dotenv import load_dotenv
     load_dotenv()
 except ImportError:
     pass
+import asyncio
+from live import broker, install as install_live
 ROOT = Path(__file__).resolve().parent
+
+def ui_version():
+    h=hashlib.sha256()
+    for p in sorted((ROOT/'static').glob('*')):
+        if p.is_file() and p.suffix in ('.html','.js','.css'):
+            h.update(p.name.encode());h.update(p.read_bytes())
+    return h.hexdigest()[:16]
+UI_VERSION=ui_version()
 DB = Path(os.getenv('VEDORA_DB', str(ROOT / 'data' / 'vedora.sqlite3')))
 IST = ZoneInfo('Asia/Kolkata')
 DEMO = os.getenv('DEMO_MODE', '1') == '1'
@@ -294,9 +304,15 @@ def worker():
 
 @asynccontextmanager
 async def lifespan(app):
-    init_db(); STOP.clear(); t=threading.Thread(target=worker,daemon=True);t.start()
-    yield
-    STOP.set();t.join(timeout=12)
+    init_db()
+    if DATABASE_URL:
+        install_live(DATABASE_URL)
+        broker.start(DATABASE_URL)
+    STOP.clear(); t=threading.Thread(target=worker,daemon=True);t.start()
+    try:
+        yield
+    finally:
+        STOP.set();broker.close();t.join(timeout=12)
 
 app=FastAPI(title='Vedora',lifespan=lifespan)
 @app.middleware('http')
@@ -703,8 +719,47 @@ def owner_delete_slot(req:Request,id:str):
 
 @app.get('/owner')
 def owner_page():
-    return FileResponse(ROOT/'static'/'owner.html',headers={'Cache-Control':'no-store'})
+    return web_page('owner.html')
 
+
+@app.get('/api/live')
+async def live_events(req:Request):
+    if not DATABASE_URL or not broker.connected:fail(503,'Live connection temporarily unavailable.')
+    if req.headers.get('sec-fetch-site')=='cross-site':fail(403,'Cross-site request rejected.')
+    def identity():
+        with transaction() as c:
+            u=me(req,c,optional=True)
+            return (u['id'],u['role']) if u else (None,None)
+    uid_,role=await asyncio.to_thread(identity)
+    q=broker.register(uid_,role)
+    if q is None:fail(503,'Live connection capacity reached.')
+    async def events():
+        try:
+            yield 'retry: 2500\nevent: ready\ndata: '+json.dumps({'version':UI_VERSION})+'\n\n'
+            deadline=time.monotonic()+75
+            while time.monotonic()<deadline and not await req.is_disconnected():
+                try:
+                    await asyncio.wait_for(q.get(),timeout=12)
+                    yield 'event: change\ndata: {}\n\n'
+                except asyncio.TimeoutError:
+                    if not broker.connected:break
+                    yield ': heartbeat\n\n'
+        finally:broker.remove(q)
+    return StreamingResponse(events(),media_type='text/event-stream',headers={'Cache-Control':'no-store','X-Accel-Buffering':'no'})
+
+@app.get('/api/app-version')
+def app_version(audience:str='customer'):
+    if audience not in ('customer','pandit'):fail(400,'Unknown app.')
+    prefix='CUSTOMER' if audience=='customer' else 'PANDIT'
+    try:
+        n=int(env(prefix+'_LATEST_VERSION_CODE'));url=env(prefix+'_STORE_URL');u=urlparse(url);host=u.hostname or ''
+        if n<1 or u.scheme!='https' or u.username or u.password or not (host=='uptodown.com' or host.endswith('.uptodown.com') or host=='play.google.com'):raise ValueError()
+    except (ValueError,TypeError):n=None;url=''
+    return {'ui_version':UI_VERSION,'native_version_code':n,'store_url':url}
+
+def web_page(filename):
+    body=(ROOT/'static'/filename).read_text(encoding='utf-8').replace('__UI_VERSION__',UI_VERSION)
+    return HTMLResponse(body,headers={'Cache-Control':'no-store, max-age=0'})
 
 @app.get('/healthz')
 def health():
@@ -713,7 +768,7 @@ def health():
 
 app.mount('/static',StaticFiles(directory=ROOT/'static'),name='static')
 @app.get('/')
-def homepage():return FileResponse(ROOT/'static'/'index.html')
+def homepage():return web_page('index.html')
 @app.get('/manifest.webmanifest')
 def manifest():return FileResponse(ROOT/'static'/'manifest.webmanifest',media_type='application/manifest+json')
 @app.get('/sw.js')

@@ -1,0 +1,49 @@
+name: Vedora backend and UI checks
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'backend/**'
+      - '.github/workflows/backend-checks.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: vedora_test
+          POSTGRES_PASSWORD: disposable_ci_database
+          POSTGRES_DB: vedora_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U vedora_test -d vedora_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://vedora_test:disposable_ci_database@127.0.0.1:5432/vedora_test
+      DEMO_MODE: "1"
+      STAGING_MODE: "1"
+      SECURE_COOKIE: "0"
+      REQUIRE_DATABASE_URL: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: pip install -r backend/requirements.txt
+      - run: python -m compileall -q backend
+      - run: |
+          node --check backend/static/app.js
+          node --check backend/static/owner.js
+          node --check backend/static/live-client.js
+      - name: PostgreSQL and role-scoping smoke test
+        working-directory: backend
+        run: python test_live.py
