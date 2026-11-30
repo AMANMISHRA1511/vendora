@@ -9,7 +9,7 @@ services:
     healthCheckPath: /healthz
     envVars:
       - key: DEMO_MODE
-        value: "1"
+        value: "0"
       - key: STAGING_MODE
         value: "1"
       - key: SECURE_COOKIE

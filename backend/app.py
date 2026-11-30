@@ -18,6 +18,8 @@ except ImportError:
     pass
 import asyncio
 from live import broker, install as install_live
+from staging_cleanup import clear_staging_fixtures, counts as staging_counts
+import logging
 from owner_kyc import configured as kyc_configured, verify_receipt, METHODS as ID_METHODS
 ROOT = Path(__file__).resolve().parent
 
@@ -30,16 +32,14 @@ def ui_version():
 UI_VERSION=ui_version()
 DB = Path(os.getenv('VEDORA_DB', str(ROOT / 'data' / 'vedora.sqlite3')))
 IST = ZoneInfo('Asia/Kolkata')
-DEMO = os.getenv('DEMO_MODE', '1') == '1'
+DEMO = False  # Application startup never seeds demo data.
 SECURE_COOKIE = os.getenv('SECURE_COOKIE', '0') == '1'
 HOLD = 15 * 60
 STOP = threading.Event()
-STAGING = os.getenv('STAGING_MODE', '0') == '1'
+STAGING = os.getenv('STAGING_MODE', '0') == '1' or os.getenv('DEMO_MODE', '0') == '1'
 DATABASE_URL = os.getenv('DATABASE_URL', '').strip()
 if os.getenv('REQUIRE_DATABASE_URL', '0') == '1' and not DATABASE_URL:
     raise RuntimeError('DATABASE_URL is required; refusing ephemeral database.')
-if STAGING and not DEMO:
-    raise RuntimeError('STAGING_MODE requires demo mode.')
 
 def env(k): return os.getenv(k, '').strip()
 def now(): return int(time.time())
@@ -114,27 +114,20 @@ def init_db():
     CREATE INDEX IF NOT EXISTS messages_chat ON messages(chat_id,created);
     '''); c.close()
     with transaction(True) as c:
-        c.execute('INSERT OR IGNORE INTO payment_settings(id,gateway_key,allow_offline) VALUES(1,?,?)',(env('RAZORPAY_KEY_ID'),int(DEMO)))
-        if DEMO and not one(c,'SELECT id FROM users WHERE role="admin"'):
-            add_user(c,'admin-demo','Vedora Admin','admin@vedora.demo','+910000000001','VedoraAdmin123!','admin',demo=1)
+        c.execute('INSERT OR IGNORE INTO payment_settings(id,gateway_key,allow_offline) VALUES(1,?,?)',(env('RAZORPAY_KEY_ID'),0))
         c.execute('INSERT OR IGNORE INTO site_profile(id) VALUES(1)')
-        if not DEMO and not one(c,'SELECT id FROM users WHERE role="admin"') and len(env('OWNER_SETUP_TOKEN'))<32:
-            raise RuntimeError('Configure a private OWNER_SETUP_TOKEN (32+ characters) for verified owner registration.')
-        if not DEMO and one(c,'SELECT id FROM users WHERE demo=1'):
-            raise RuntimeError('Use a fresh database for production; demo records are present.')
-        if DEMO and not one(c,'SELECT id FROM users WHERE id="pandit-demo"'):
-            add_user(c,'pandit-demo','Pandit Ji','pandit@vedora.demo','+910000000002','VedoraPandit123!','pandit','Mumbai','Vedic Puja, Griha Pravesh','Personal Vedic puja and ceremony appointments.',79900,0,0,1)
-            add_user(c,'customer-demo','Demo Customer','customer@vedora.demo','+910000000003','VedoraCustomer123!','customer',demo=1)
-            for d in range(1,8):
-                date=(datetime.now(IST)+timedelta(days=d)).date()
-                for h in (9,11,15,17):
-                    start=int(datetime.combine(date,datetime.min.time(),IST).replace(hour=h).timestamp())
-                    c.execute('INSERT INTO slots VALUES(?,?,?,?,NULL)',(uid(),'pandit-demo',start,start+3600))
-        if DEMO:
-            c.execute('UPDATE users SET name=?,bio=? WHERE id=? AND demo=1 AND name=?',('Pandit Ji','Personal Vedic puja and ceremony appointments.','pandit-demo','Acharya Dev Sharma'))
-        if DEMO and not one(c,'SELECT id FROM products'):
-            for p in [('satyanarayan','Satyanarayan Puja Box','Everything for a peaceful Satyanarayan katha.','Roli, chawal, moli, kapoor, diya, incense, supari and puja essentials',89900,12,'satya'),('griha','Griha Pravesh Puja Box','A thoughtful collection for your new home.','Kalash, haldi, kumkum, sacred thread, havan samagri, diya and incense',149900,9,'griha'),('ganesh','Ganesh Puja Box','Simple essentials for daily or special Ganesh puja.','Kumkum, durva substitute listing, cotton wicks, diya, incense and roli',59900,15,'ganesh'),('havan','Havan Samagri Box','A curated set of ritual materials.','Havan samagri, ghee, camphor, sacred wood, moli and rice',119900,8,'havan')]:
-                c.execute('INSERT INTO products(id,name,description,contents,price,stock,art) VALUES(?,?,?,?,?,?,?)',p)
+        removed = None
+        if STAGING:
+            removed = clear_staging_fixtures(c)
+            c.execute('UPDATE payment_settings SET allow_offline=0 WHERE id=1')
+        else:
+            if one(c,'SELECT id FROM users WHERE demo=1 OR email LIKE ? OR email LIKE ?',('%@example.test','%@vedora.demo')):
+                raise RuntimeError('Production requires a clean database; test accounts are present.')
+            if not one(c,'SELECT id FROM users WHERE role="admin"') and len(env('OWNER_SETUP_TOKEN'))<32:
+                raise RuntimeError('Configure a private OWNER_SETUP_TOKEN (32+ characters) for verified owner registration.')
+    if removed is not None:
+        logging.getLogger('vedora.cleanup').warning('Staging fixture cleanup committed; removed row counts: %s',removed)
+
 
 def add_user(c,id,name,email,mobile,pw,role,city='',specialty='',bio='',price=0,public_call=0,notify=0,demo=0):
     c.execute('INSERT INTO users(id,name,email,phone,pw,role,city,specialty,bio,price,public_call,notify,demo,created) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',(id,name,email,mobile,password_hash(pw),role,city,specialty,bio,price,public_call,notify,demo,now()))
@@ -155,7 +148,6 @@ def login_response(c,r):
     res=JSONResponse({'user':public_user(r)}); res.set_cookie('vedora_session',token,max_age=7*86400,httponly=True,secure=SECURE_COOKIE,samesite='strict',path='/'); return res
 
 def site_owner(c):
-    if DEMO: return one(c,'SELECT * FROM users WHERE id="pandit-demo" AND active=1')
     return one(c,'SELECT * FROM users WHERE role="admin" AND active=1 ORDER BY created LIMIT 1')
 
 def settings(c): return dict(one(c,'SELECT * FROM payment_settings WHERE id=1'))
@@ -317,6 +309,8 @@ async def lifespan(app):
 app=FastAPI(title='Vedora',lifespan=lifespan)
 @app.middleware('http')
 async def security(req,call_next):
+    if STAGING and req.method not in ('GET','HEAD','OPTIONS') and req.url.path!='/api/logout':
+        return JSONResponse({'detail':'This empty preview is read-only. Registration and live transactions require production activation.'},status_code=403,headers={'Cache-Control':'no-store'})
     if req.method not in ('GET','HEAD','OPTIONS') and req.url.path!='/api/razorpay/webhook':
         origin=req.headers.get('origin')
         # Same-origin browser requests only; command-line clients have no Origin.
@@ -338,9 +332,7 @@ def get_me(req:Request):
 @app.post('/api/register')
 def register(data:dict):
     role=data.get('role','customer')
-    if STAGING:
-        if not re.fullmatch(r'[a-zA-Z0-9._-]{1,60}@example\.test', str(data.get('email',''))): fail(400, 'Staging only: use a fictional email ending @example.test.')
-        data={**data, 'name': 'Test Pandit' if role=='pandit' else 'Test Customer', 'phone': '+910000000004', 'notify':False, 'public_call':False, 'city':'Mumbai (test)', 'specialty':'Sample puja', 'bio':'Sample test profile.'}
+    if STAGING:fail(403,'Registration is unavailable in the empty preview.')
     if role!='customer':fail(403,'Only customer accounts can register on this site. Pandit owners use the separate owner application.')
     name=field(data,'name',2,80);email=field(data,'email',5,150).lower();pw=field(data,'password',8,128);mobile=phone(data.get('phone'))
     if not re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+',email):fail(400,'Enter a valid email.')
@@ -349,7 +341,6 @@ def register(data:dict):
     if role=='pandit' and not 100<=price<=10000000:fail(400,'Enter a price between INR 1 and 100,000.')
     id=uid()
     with transaction(True) as c:
-        if STAGING and one(c,'SELECT count(*) n FROM users')['n']>=250: fail(429,'Demo account limit reached.')
         if one(c,'SELECT id FROM users WHERE email=?',(email,)):fail(409,'This email is already registered.')
         add_user(c,id,name,email,mobile,pw,role,city,specialty,str(data.get('bio',''))[:500],price,int(role=='pandit' and data.get('public_call') is True),int(data.get('notify') is True))
         return login_response(c,one(c,'SELECT * FROM users WHERE id=?',(id,)))
@@ -631,13 +622,13 @@ def public_photo():
 @app.get('/api/owner/setup')
 def owner_setup():
     with transaction() as c:
-        ready=not DEMO and kyc_configured(env('OWNER_KYC_RECEIPT_SECRET'),env('OWNER_KYC_AUDIENCE'),env('OWNER_KYC_START_URL'))
-        return {'available':not DEMO and not one(c,'SELECT id FROM users WHERE role="admin"') and len(env('OWNER_SETUP_TOKEN'))>=32 and ready,'kyc_ready':ready,'identity_methods':list(ID_METHODS),'verification_url':env('OWNER_KYC_START_URL') if ready else ''}
+        ready=not STAGING and kyc_configured(env('OWNER_KYC_RECEIPT_SECRET'),env('OWNER_KYC_AUDIENCE'),env('OWNER_KYC_START_URL'))
+        return {'available':not STAGING and not one(c,'SELECT id FROM users WHERE role="admin"') and len(env('OWNER_SETUP_TOKEN'))>=32 and ready,'kyc_ready':ready,'identity_methods':list(ID_METHODS),'verification_url':env('OWNER_KYC_START_URL') if ready else ''}
 
 @app.post('/api/owner/register')
 def owner_register(data:dict):
     token=env('OWNER_SETUP_TOKEN')
-    if DEMO or len(token)<32 or not hmac.compare_digest(str(data.get('setup_token','')),token):fail(403,'Owner registration requires a private setup invitation.')
+    if STAGING or len(token)<32 or not hmac.compare_digest(str(data.get('setup_token','')),token):fail(403,'Owner registration requires a private setup invitation.')
     if set(data)-{'setup_token','name','email','password','phone','city','specialty','price','verification_receipt'}:
         fail(400,'Use the authorized identity verification process. Do not send document numbers or images.')
     name=field(data,'name',2,80);email=field(data,'email',5,150).lower();pw=field(data,'password',12,128);mobile=phone(data.get('phone'))
@@ -780,8 +771,13 @@ def web_page(filename):
 
 @app.get('/healthz')
 def health():
-    with transaction() as c: one(c,'SELECT 1 AS ready')
-    return {'status':'ok','database':'postgresql' if DATABASE_URL else 'sqlite','staging':STAGING}
+    with transaction() as c:
+        one(c,'SELECT 1 AS ready')
+        result={'status':'ok','database':'postgresql' if DATABASE_URL else 'sqlite','staging':STAGING}
+        if STAGING:
+            result['empty_preview']=not any(staging_counts(c).values())
+            result['preview_record_counts']=staging_counts(c)
+        return result
 
 app.mount('/static',StaticFiles(directory=ROOT/'static'),name='static')
 @app.get('/')

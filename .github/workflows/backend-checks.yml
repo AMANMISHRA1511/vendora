@@ -26,7 +26,8 @@ jobs:
           --health-interval 5s --health-timeout 5s --health-retries 10
     env:
       DATABASE_URL: postgresql://vedora_test:disposable_ci_database@127.0.0.1:5432/vedora_test
-      DEMO_MODE: "1"
+      DEMO_MODE: "0"
+      VEDORA_CI_TEST_DB: "1"
       STAGING_MODE: "1"
       SECURE_COOKIE: "0"
       REQUIRE_DATABASE_URL: "1"
@@ -46,4 +47,6 @@ jobs:
           node --check backend/static/live-client.js
       - name: PostgreSQL and role-scoping smoke test
         working-directory: backend
-        run: python test_live.py
+        run: |
+          python test_live.py
+          python -m unittest test_owner_kyc
