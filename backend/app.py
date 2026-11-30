@@ -18,6 +18,7 @@ except ImportError:
     pass
 import asyncio
 from live import broker, install as install_live
+from owner_kyc import configured as kyc_configured, verify_receipt, METHODS as ID_METHODS
 ROOT = Path(__file__).resolve().parent
 
 def ui_version():
@@ -94,6 +95,7 @@ def init_db():
     c=connect(); c.execute('PRAGMA journal_mode=WAL')
     c.executescript('''
     CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY,name TEXT NOT NULL,email TEXT UNIQUE COLLATE NOCASE NOT NULL,phone TEXT NOT NULL,pw TEXT NOT NULL,role TEXT NOT NULL CHECK(role IN ('customer','pandit','admin')),city TEXT NOT NULL DEFAULT '',specialty TEXT NOT NULL DEFAULT '',bio TEXT NOT NULL DEFAULT '',price INTEGER NOT NULL DEFAULT 0,public_call INTEGER NOT NULL DEFAULT 0,notify INTEGER NOT NULL DEFAULT 0,active INTEGER NOT NULL DEFAULT 1,demo INTEGER NOT NULL DEFAULT 0,created INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS owner_verification(owner_id TEXT PRIMARY KEY REFERENCES users(id),method TEXT NOT NULL,consent_at INTEGER NOT NULL,verified_at INTEGER NOT NULL,receipt_hash TEXT NOT NULL UNIQUE);
     CREATE TABLE IF NOT EXISTS site_profile(id INTEGER PRIMARY KEY CHECK(id=1),photo TEXT NOT NULL DEFAULT '');
     CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),expires INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS slots(id TEXT PRIMARY KEY,pandit_id TEXT NOT NULL REFERENCES users(id),start INTEGER NOT NULL,end INTEGER NOT NULL,reserved_by TEXT,UNIQUE(pandit_id,start),CHECK(end>start));
@@ -116,12 +118,8 @@ def init_db():
         if DEMO and not one(c,'SELECT id FROM users WHERE role="admin"'):
             add_user(c,'admin-demo','Vedora Admin','admin@vedora.demo','+910000000001','VedoraAdmin123!','admin',demo=1)
         c.execute('INSERT OR IGNORE INTO site_profile(id) VALUES(1)')
-        if not DEMO and not one(c,'SELECT id FROM users WHERE role="admin"'):
-            email,pw=env('ADMIN_EMAIL'),env('ADMIN_PASSWORD')
-            if email and len(pw)>=12:
-                add_user(c,uid(),env('OWNER_NAME') or 'Pandit Ji',email,env('ADMIN_PHONE') or '+910000000001',pw,'admin')
-            elif len(env('OWNER_SETUP_TOKEN'))<32:
-                raise RuntimeError('Configure a private OWNER_SETUP_TOKEN (32+ characters) or administrator credentials.')
+        if not DEMO and not one(c,'SELECT id FROM users WHERE role="admin"') and len(env('OWNER_SETUP_TOKEN'))<32:
+            raise RuntimeError('Configure a private OWNER_SETUP_TOKEN (32+ characters) for verified owner registration.')
         if not DEMO and one(c,'SELECT id FROM users WHERE demo=1'):
             raise RuntimeError('Use a fresh database for production; demo records are present.')
         if DEMO and not one(c,'SELECT id FROM users WHERE id="pandit-demo"'):
@@ -633,19 +631,28 @@ def public_photo():
 @app.get('/api/owner/setup')
 def owner_setup():
     with transaction() as c:
-        return {'available':not DEMO and not one(c,'SELECT id FROM users WHERE role="admin"') and len(env('OWNER_SETUP_TOKEN'))>=32}
+        ready=not DEMO and kyc_configured(env('OWNER_KYC_RECEIPT_SECRET'),env('OWNER_KYC_AUDIENCE'),env('OWNER_KYC_START_URL'))
+        return {'available':not DEMO and not one(c,'SELECT id FROM users WHERE role="admin"') and len(env('OWNER_SETUP_TOKEN'))>=32 and ready,'kyc_ready':ready,'identity_methods':list(ID_METHODS),'verification_url':env('OWNER_KYC_START_URL') if ready else ''}
 
 @app.post('/api/owner/register')
 def owner_register(data:dict):
     token=env('OWNER_SETUP_TOKEN')
     if DEMO or len(token)<32 or not hmac.compare_digest(str(data.get('setup_token','')),token):fail(403,'Owner registration requires a private setup invitation.')
+    if set(data)-{'setup_token','name','email','password','phone','city','specialty','price','verification_receipt'}:
+        fail(400,'Use the authorized identity verification process. Do not send document numbers or images.')
     name=field(data,'name',2,80);email=field(data,'email',5,150).lower();pw=field(data,'password',12,128);mobile=phone(data.get('phone'))
+    if not kyc_configured(env('OWNER_KYC_RECEIPT_SECRET'),env('OWNER_KYC_AUDIENCE'),env('OWNER_KYC_START_URL')):
+        fail(503,'Identity verification service is not configured.')
+    try:
+        proof=verify_receipt(data.get('verification_receipt'),secret=env('OWNER_KYC_RECEIPT_SECRET'),audience=env('OWNER_KYC_AUDIENCE'),name=name,email=email)
+    except ValueError as exc:fail(400,str(exc))
     if not re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+',email):fail(400,'Enter a valid email address.')
     city=field(data,'city',2,100);specialty=field(data,'specialty',2,160);price=money(data.get('price',0))*100
     if not 100<=price<=10000000:fail(400,'Invalid appointment fee.')
     with transaction(True) as c:
         if one(c,'SELECT id FROM users WHERE role="admin"'):fail(409,'This private site already has an owner.')
         id=uid();add_user(c,id,name,email,mobile,pw,'admin',city,specialty,'',price)
+        c.execute('INSERT INTO owner_verification(owner_id,method,consent_at,verified_at,receipt_hash) VALUES(?,?,?,?,?)',(id,proof['method'],proof['consent_at'],proof['verified_at'],proof['receipt_hash']))
         return login_response(c,one(c,'SELECT * FROM users WHERE id=?',(id,)))
 
 @app.post('/api/owner/login')
