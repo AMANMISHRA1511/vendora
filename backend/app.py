@@ -112,6 +112,8 @@ def init_db():
     c=connect(); c.execute('PRAGMA journal_mode=WAL')
     c.executescript('''
     CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY,name TEXT NOT NULL,email TEXT UNIQUE COLLATE NOCASE NOT NULL,phone TEXT NOT NULL,pw TEXT NOT NULL,role TEXT NOT NULL CHECK(role IN ('customer','pandit','admin')),city TEXT NOT NULL DEFAULT '',specialty TEXT NOT NULL DEFAULT '',bio TEXT NOT NULL DEFAULT '',price INTEGER NOT NULL DEFAULT 0,public_call INTEGER NOT NULL DEFAULT 0,notify INTEGER NOT NULL DEFAULT 0,active INTEGER NOT NULL DEFAULT 1,demo INTEGER NOT NULL DEFAULT 0,created INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS customer_pandits(customer_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,pandit_id TEXT NOT NULL REFERENCES users(id),CHECK(customer_id<>pandit_id));
+    CREATE INDEX IF NOT EXISTS customer_pandits_provider ON customer_pandits(pandit_id,customer_id);
     CREATE TABLE IF NOT EXISTS app_notifications(id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),event_key TEXT NOT NULL,kind TEXT NOT NULL,title TEXT NOT NULL,body TEXT NOT NULL,reference TEXT NOT NULL DEFAULT '',created INTEGER NOT NULL,read_at INTEGER,UNIQUE(user_id,event_key));
     CREATE INDEX IF NOT EXISTS app_notifications_inbox ON app_notifications(user_id,read_at,created);
     CREATE TABLE IF NOT EXISTS push_devices(id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),session_hash TEXT NOT NULL,token TEXT NOT NULL UNIQUE,updated INTEGER NOT NULL);
@@ -410,10 +412,10 @@ app=FastAPI(title='Vedora',lifespan=lifespan)
 async def security(req,call_next):
     owner_onboarding_write = (req.method=='POST' and req.url.path=='/api/owner/register' and prelaunch_owner_onboarding())
     account_write = (accounts_only() and req.method == 'POST'
-                     and req.url.path in ('/register','/api/register','/api/customer/login','/api/login'))
+                     and req.url.path in ('/register','/api/register','/api/customer/pandit','/api/customer/login','/api/login'))
     if STAGING and not account_write and req.method not in ('GET','HEAD','OPTIONS') and req.url.path!='/api/logout' and not owner_onboarding_write:
         return JSONResponse({'detail':'This application is read-only before production activation.' if PRELAUNCH else 'This empty preview is read-only. Registration and live transactions require production activation.'},status_code=403,headers={'Cache-Control':'no-store'})
-    if PRELAUNCH and req.method in ('GET','HEAD') and req.url.path not in ('/healthz','/api/config','/api/release-readiness','/api/owner/setup','/api/me','/api/site','/api/products','/api/pandits','/api/app-version') and req.url.path.startswith('/api/'):
+    if PRELAUNCH and req.method in ('GET','HEAD') and not (accounts_only() and req.url.path=='/api/pandit/customers') and req.url.path not in ('/healthz','/api/config','/api/release-readiness','/api/owner/setup','/api/me','/api/site','/api/products','/api/pandits','/api/app-version') and req.url.path.startswith('/api/'):
         return JSONResponse({'detail':'This application is read-only before production activation.'},status_code=503,headers={'Cache-Control':'no-store'})
     if req.method not in ('GET','HEAD','OPTIONS') and req.url.path!='/api/razorpay/webhook':
         origin=req.headers.get('origin')
@@ -429,10 +431,41 @@ async def security(req,call_next):
 @app.get('/api/config')
 def config():
     with transaction() as c:return {**payment_config(c),'accounts_only':accounts_only(),'demo':DEMO,'staging':STAGING,'push_ready':not STAGING and push_configured(),'paid_sms':not STAGING and env('ENABLE_PAID_SMS')=='1','paid_whatsapp':not STAGING and env('ENABLE_PAID_WHATSAPP')=='1','support_phone':'' if STAGING else env('SUPPORT_PHONE'),'support_whatsapp':'' if STAGING else env('SUPPORT_WHATSAPP')}
+def linked_pandit(c,customer_id):
+    return one(c,'SELECT p.id,p.name,p.city,p.specialty,p.bio,p.price,p.active,CASE WHEN p.public_call=1 THEN p.phone ELSE NULL END AS phone FROM customer_pandits link JOIN users p ON p.id=link.pandit_id WHERE link.customer_id=?',(customer_id,))
+
+def link_pandit(c,customer_id,code):
+    existing=linked_pandit(c,customer_id)
+    if existing:
+        if existing['id']==code:return
+        fail(409,'This account already belongs to a Pandit.')
+    if not one(c,'SELECT id FROM users WHERE id=? AND role IN ("admin","pandit") AND active=1',(code,)):
+        fail(400,'Enter the code shared by your Pandit.')
+    c.execute('INSERT INTO customer_pandits(customer_id,pandit_id) VALUES(?,?)',(customer_id,code))
+
+@app.post('/api/customer/pandit')
+def choose_pandit(req:Request,data:dict):
+    with transaction(True) as c:
+        customer=me(req,c,('customer',))
+        link_pandit(c,customer['id'],field(data,'pandit_id',1,64))
+        return {'ok':True}
+
+@app.get('/api/pandit/customers')
+def my_customers(req:Request):
+    with transaction() as c:
+        provider=me(req,c,('pandit','admin'))
+        return rows(c,'SELECT u.id,u.name,u.email,u.role FROM customer_pandits link JOIN users u ON u.id=link.customer_id WHERE link.pandit_id=? AND u.active=1 ORDER BY u.name,u.id',(provider['id'],))
+
 @app.get('/api/me')
 def get_me(req:Request):
     with transaction() as c:
-        r=me(req,c,optional=True);return {'user':public_user(r) if r else None}
+        r=me(req,c,optional=True)
+        if not r:return {'user':None}
+        user=public_user(r)
+        if r['role']=='customer':
+            provider=linked_pandit(c,r['id'])
+            user['pandit']=dict(provider) if provider else None
+        return {'user':user}
 @app.post('/api/register')
 def register(data:dict):
     role=data.get('role','customer')
@@ -444,6 +477,7 @@ def register(data:dict):
     with transaction(True) as c:
         if one(c,'SELECT id FROM users WHERE email=?',(email,)):fail(409,'This email is already registered.')
         add_user(c,id,name,email,mobile,pw,role,notify=int(data.get('notify') is True))
+        if role=='customer':link_pandit(c,id,field(data,'pandit_id',1,64))
         return login_response(c,one(c,'SELECT * FROM users WHERE id=?',(id,)))
 def registration_page(message='', status=200, complete=False):
     template=(ROOT/'static'/'register.html').read_text(encoding='utf-8')
@@ -492,14 +526,25 @@ def logout(req:Request):
         c.execute('DELETE FROM sessions WHERE token=?',(session_hash,))
     res=JSONResponse({'ok':True});res.delete_cookie('vedora_session',path='/');return res
 @app.get('/api/pandits')
-def pandits():
-    if PRELAUNCH:return []
+def pandits(req:Request):
     with transaction(True) as c:
+        u=me(req,c,optional=True)
+        if u and u['role']=='customer':
+            provider=linked_pandit(c,u['id'])
+            if not provider or not provider['active']:return []
+            entry=dict(provider)
+            entry['free_slots']=one(c,'SELECT count(*) n FROM slots WHERE pandit_id=? AND start>? AND reserved_by IS NULL',(entry['id'],now()))['n']
+            return [entry]
+        if PRELAUNCH:return []
         expire(c)
         return rows(c,'SELECT u.id,u.name,u.city,u.specialty,u.bio,u.price,u.demo,CASE WHEN u.public_call=1 THEN u.phone ELSE NULL END AS phone,(SELECT count(*) FROM slots s WHERE s.pandit_id=u.id AND s.start>? AND s.reserved_by IS NULL) AS free_slots FROM users u WHERE u.role IN ("pandit","admin") AND u.active=1 AND u.price>0 ORDER BY CASE WHEN u.role="admin" THEN 0 ELSE 1 END,u.name',(now(),))
 @app.get('/api/pandits/{id}/slots')
-def slots(id:str):
+def slots(id:str,req:Request):
     with transaction(True) as c:
+        customer=me(req,c,optional=True)
+        if customer and customer['role']=='customer':
+            provider=linked_pandit(c,customer['id'])
+            if not provider or provider['id']!=id:return []
         expire(c)
         return rows(c,'SELECT s.id,s.start,s.end FROM slots s JOIN users u ON u.id=s.pandit_id WHERE s.pandit_id=? AND s.start>? AND s.reserved_by IS NULL AND u.active=1 AND u.role IN ("pandit","admin") AND u.price>0 ORDER BY s.start',(id,now()))
 @app.get('/api/products')
@@ -510,10 +555,10 @@ def products():
 def pandit_dashboard(req:Request):
     with transaction(True) as c:
         u=me(req,c,('pandit',));expire(c)
-        ss=rows(c,'SELECT s.*,o.status,o.user_id,u.name AS customer,u.phone AS customer_phone FROM slots s LEFT JOIN orders o ON o.id=s.reserved_by LEFT JOIN users u ON u.id=o.user_id WHERE s.pandit_id=? AND s.end>? ORDER BY s.start',(u['id'],now()-86400*7))
+        ss=rows(c,'SELECT s.*,o.status,u.id AS user_id,u.name AS customer,u.phone AS customer_phone FROM slots s LEFT JOIN orders o ON o.id=s.reserved_by LEFT JOIN customer_pandits link ON link.customer_id=o.user_id AND link.pandit_id=s.pandit_id LEFT JOIN users u ON u.id=link.customer_id WHERE s.pandit_id=? AND s.end>? ORDER BY s.start',(u['id'],now()-86400*7))
         for s in ss:
             if s['status']!='confirmed':s['customer']=None;s['customer_phone']=None
-        bookings=rows(c,'SELECT o.* FROM orders o JOIN slots s ON s.id=o.slot_id WHERE s.pandit_id=? ORDER BY o.created DESC LIMIT 200',(u['id'],))
+        bookings=rows(c,'SELECT o.* FROM orders o JOIN slots s ON s.id=o.slot_id JOIN customer_pandits link ON link.customer_id=o.user_id AND link.pandit_id=s.pandit_id WHERE s.pandit_id=? ORDER BY o.created DESC LIMIT 200',(u['id'],))
         orders=[order_detail(c,o) for o in bookings]
         for order in orders:
             order['start']=(order.get('appointment') or {}).get('start')
@@ -554,6 +599,8 @@ def create_order(req:Request,data:dict):
             slot_id=field(data,'slot_id',1,64)
             s=one(c,'SELECT s.*,u.price,u.active,u.role FROM slots s JOIN users u ON u.id=s.pandit_id WHERE s.id=? AND s.start>?',(slot_id,created))
             if not s or s['role'] not in ('pandit','admin') or s['price']<=0 or s['reserved_by'] or not s['active']:fail(409,'This slot is no longer available. Choose another time.')
+            provider=linked_pandit(c,u['id'])
+            if not provider or provider['id']!=s['pandit_id']:fail(403,'Choose a slot with your linked Pandit.')
             total=s['price']
             ceremony=field(data,'ceremony',2,80) if data.get('ceremony') else 'Personal appointment'
             venue=field(data,'venue',10,300) if data.get('venue') else ''
@@ -647,20 +694,21 @@ def chat_start(req:Request,data:dict):
     with transaction(True) as c:
         u=me(req,c,('customer',))
         p=one(c,'SELECT id FROM users WHERE id=? AND active=1 AND (role="admin" OR (role="pandit" AND price>0))',(pid,))
-        if not p:fail(404,'Pandit not available.')
+        provider=linked_pandit(c,u['id'])
+        if not p or not provider or provider['id']!=pid:fail(404,'Pandit not available.')
         c.execute('INSERT OR IGNORE INTO chats VALUES(?,?,?,?)',(uid(),u['id'],pid,now()));return {'id':one(c,'SELECT id FROM chats WHERE customer_id=? AND pandit_id=?',(u['id'],pid))['id']}
 @app.get('/api/chats')
 def chats(req:Request):
     with transaction() as c:
         u=me(req,c,('customer','pandit','admin'))
         if u['role']=='admin' and site_owner(c):u=site_owner(c)
-        return rows(c,'SELECT ch.id,CASE WHEN ch.customer_id=? THEN p.name ELSE cu.name END AS name,(SELECT body FROM messages m WHERE m.chat_id=ch.id ORDER BY created DESC,rowid DESC LIMIT 1) AS latest FROM chats ch JOIN users cu ON cu.id=ch.customer_id JOIN users p ON p.id=ch.pandit_id WHERE ch.customer_id=? OR ch.pandit_id=? ORDER BY ch.created DESC',(u['id'],u['id'],u['id']))
+        return rows(c,'SELECT ch.id,CASE WHEN ch.customer_id=? THEN p.name ELSE cu.name END AS name,(SELECT body FROM messages m WHERE m.chat_id=ch.id ORDER BY created DESC,rowid DESC LIMIT 1) AS latest FROM chats ch JOIN customer_pandits link ON link.customer_id=ch.customer_id AND link.pandit_id=ch.pandit_id JOIN users cu ON cu.id=ch.customer_id JOIN users p ON p.id=ch.pandit_id WHERE ch.customer_id=? OR ch.pandit_id=? ORDER BY ch.created DESC',(u['id'],u['id'],u['id']))
 def chat_access(c,req,id):
     u=me(req,c,('customer','pandit','admin'))
     owner=site_owner(c)
     if u['role']=='admin' and owner and owner['id']!=u['id']:
         u=owner
-    if not one(c,'SELECT id FROM chats WHERE id=? AND (customer_id=? OR pandit_id=?)',(id,u['id'],u['id'])):fail(404,'Conversation not found.')
+    if not one(c,'SELECT ch.id FROM chats ch JOIN customer_pandits link ON link.customer_id=ch.customer_id AND link.pandit_id=ch.pandit_id WHERE ch.id=? AND (ch.customer_id=? OR ch.pandit_id=?)',(id,u['id'],u['id'])):fail(404,'Conversation not found.')
     return u
 @app.get('/api/chats/{id}')
 def messages(req:Request,id:str):
@@ -798,9 +846,13 @@ def retry(req:Request,id:str):
 
 
 @app.get('/api/site')
-def public_site():
-    if PRELAUNCH:return {'ready':False,'name':'Vedora'}
+def public_site(req:Request):
     with transaction() as c:
+        user=me(req,c,optional=True)
+        if user and user['role']=='customer':
+            provider=linked_pandit(c,user['id'])
+            return {**dict(provider),'ready':True,'photo':False} if provider else {'ready':False,'name':'Vedora'}
+        if PRELAUNCH:return {'ready':False,'name':'Vedora'}
         u=site_owner(c)
         if not u:return {'ready':False,'name':'Vedora'}
         profile=one(c,'SELECT photo FROM site_profile WHERE id=1')
@@ -914,7 +966,7 @@ def owner_update(req:Request,data:dict):
 def owner_calendar(req:Request):
     with transaction(True) as c:
         u=owner_account(req,c);expire(c)
-        return rows(c,'SELECT s.*,o.status,u.name AS customer FROM slots s LEFT JOIN orders o ON o.id=s.reserved_by LEFT JOIN users u ON u.id=o.user_id WHERE s.pandit_id=? AND s.end>? ORDER BY s.start',(u['id'],now()-86400*7))
+        return rows(c,'SELECT s.*,o.status,u.name AS customer FROM slots s LEFT JOIN orders o ON o.id=s.reserved_by LEFT JOIN customer_pandits link ON link.customer_id=o.user_id AND link.pandit_id=s.pandit_id LEFT JOIN users u ON u.id=link.customer_id WHERE s.pandit_id=? AND s.end>? ORDER BY s.start',(u['id'],now()-86400*7))
 
 @app.post('/api/owner/slots')
 def owner_add_slot(req:Request,data:dict):

@@ -45,7 +45,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
   push.initialize().then((_) {if(mounted&&!disposed)requestRefresh();});
   load();
   if(!accountMode)feed.start();
-  fallback=Timer.periodic(const Duration(seconds:12),(_){if(!live&&!accountMode)requestRefresh();});
+  fallback=Timer.periodic(const Duration(seconds:12),(_){if(!live&&(!accountMode||(ownerApp&&signedIn&&tab==3&&WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed)))requestRefresh();});
  }
  @override void didChangeAppLifecycleState(AppLifecycleState state){
   if(state==AppLifecycleState.resumed){if(!accountMode)feed.start();requestRefresh();}
@@ -72,14 +72,18 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
    final me=object(object(initial[1])['user']);
    final accounts=registrationBuild||config['accounts_only']==true;
    final catalog=accounts?<dynamic>[]:await Future.wait([api.call('/site'),api.call('/pandits'),api.call('/products')]);
-   final nextSite=accounts?<String,dynamic>{}:object(catalog[0]);
+   final linked=object(me['pandit']);
+   final nextSite=me['role']=='customer'?{...linked,'ready':linked.isNotEmpty}:accounts?<String,dynamic>{}:object(catalog[0]);
    final adminSession=me['role']=='admin';
    final allowed=ownerApp?(adminSession||me['role']=='pandit'):me['role']=='customer';
    final nextUser=allowed?me:<String,dynamic>{};
-   final ps=accounts?<Json>[]:records(catalog[1]);
+   final ps=accounts?(linked.isEmpty?<Json>[]:[linked]):records(catalog[1]);
    final pr=accounts?<Json>[]:records(catalog[2]);
    final session=nextUser['id']!=null && !accounts;
    final nextAdmin=ownerApp&&session?object(await api.call(adminSession?'/admin':'/pandit/dashboard')):<String,dynamic>{};
+   if(ownerApp&&nextUser['id']!=null){
+    nextAdmin['users']=records(await api.call('/pandit/customers'));
+   }
    final nextSlots=ownerApp&&session?(adminSession?records(await api.call('/owner/calendar')):records(nextAdmin['slots'])):<Json>[];
    final nextOrders=ownerApp?records(nextAdmin['orders']):session?records(await api.call('/orders')):<Json>[];
    final nextChats=session?records(await api.call('/chats')):<Json>[];
@@ -100,11 +104,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
   if(preview){notify(accountMode?'Bookings and payments are pending activation.':'The production service is not activated. No real information is collected in this preview.');return false;}
   return true;
  }
- void go(int n){setState(()=>tab=n);}
+ void go(int n){setState(()=>tab=n);if(ownerApp&&signedIn&&n==3)requestRefresh();}
  Future<Json?> form(String title,List<FieldSpec> fields,{Json initial=const {},String button='Continue'})=>Navigator.push<Json>(context,MaterialPageRoute(builder:(_)=>FieldsPage(title:title,fields:fields,initial:initial,button:button)));
  Future<void> auth(bool register)async{
   if(!accountMode && !allowLive())return;
   final d=await form(register?'Create account':'Sign in',[
+   if(register&&!ownerApp)const FieldSpec('pandit_id','Code shared by your Pandit'),
    if(register)const FieldSpec('name','Full name'),
    const FieldSpec('email','Email',keyboard:TextInputType.emailAddress),
    if(register)const FieldSpec('phone','Mobile number',keyboard:TextInputType.phone),
@@ -117,6 +122,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
   if(register)payload['role']=ownerApp?'pandit':'customer';
   final ok=await run(()async{await api.call(register?'/register':ownerApp?'/login':'/customer/login',body:payload);});
   if(ok&&mounted){if(!accountMode)feed.start();await load();}
+ }
+ Future<void> choosePandit()async{
+  final data=await form('Link your Pandit',[const FieldSpec('pandit_id','Code shared by your Pandit')]);
+  if(data==null||!mounted)return;
+  if(await run(()async{await api.call('/customer/pandit',body:data);})&&mounted)await load();
  }
  Future<bool> requireAccount()async{
   if(!allowLive())return false;
@@ -316,7 +326,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
   return [
    SectionTitle(ownerApp?'Account & settings':'My account'),
    if(!signedIn)...[FilledButton(onPressed:()=>auth(false),child:const Text('Sign in')),OutlinedButton(onPressed:()=>auth(true),child:Text('Create account'))]
-   else...[Card(child:ListTile(leading:const CircleAvatar(child:Icon(Icons.person_outline)),title:Text(str(user['name'])),subtitle:Text(str(user['email'])))),if(ownerApp)...[
+   else...[Card(child:ListTile(leading:const CircleAvatar(child:Icon(Icons.person_outline)),title:Text(str(user['name'])),subtitle:Text(str(user['email'])))),
+    if(ownerApp)SelectableText('Your Pandit code: '+str(user['id'])),
+    if(!ownerApp&&object(user['pandit']).isEmpty)OutlinedButton(onPressed:choosePandit,child:const Text('Link your Pandit')),
+    if(!ownerApp&&object(user['pandit']).isNotEmpty)ListTile(title:const Text('My Pandit'),subtitle:Text(str(object(user['pandit'])['name']))),
+    if(ownerApp)...[
     ListTile(leading:const Icon(Icons.edit_outlined),title:const Text('Business profile'),onTap:editProfile),
     if(isAdmin)ListTile(leading:const Icon(Icons.account_balance_wallet_outlined),title:const Text('Payment settings'),onTap:paymentSettings),
     const SectionTitle('Notification delivery'),
