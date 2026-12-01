@@ -1,7 +1,7 @@
 name: Vedora backend and UI checks
 on:
   push:
-    branches: [main, offline-owner-review]
+    branches: [main, offline-owner-review, simple-pandit-registration]
     paths:
       - 'backend/**'
       - '.github/workflows/backend-checks.yml'

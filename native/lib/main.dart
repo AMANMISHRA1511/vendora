@@ -29,6 +29,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
  bool pushOpenPending=false;
  Timer? fallback,debounce;
  bool get signedIn=>user['id']!=null;
+ bool get isAdmin=>user['role']=='admin';
+ String get calendarPath=>isAdmin?'/owner':'/pandit';
  bool get preview=>!loaded||previewConfig(cfg);
  String get ownerName=>site['ready']==true?str(site['name'],'Pandit Ji'):'Pandit Ji';
  List<Json> get customers=>records(admin['users']).where((u)=>u['role']=='customer').toList();
@@ -66,12 +68,14 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
    final config=object(await api.call('/config'));
    final nextSite=object(await api.call('/site'));
    final me=object(object(await api.call('/me'))['user']);
-   final nextUser=me['role']==(ownerApp?'admin':'customer')?me:<String,dynamic>{};
+   final adminSession=me['role']=='admin';
+   final allowed=ownerApp?(adminSession||me['role']=='pandit'):me['role']=='customer';
+   final nextUser=allowed?me:<String,dynamic>{};
    final ps=records(await api.call('/pandits'));
    final pr=records(await api.call('/products'));
    final session=nextUser['id']!=null;
-   final nextAdmin=ownerApp&&session?object(await api.call('/admin')):<String,dynamic>{};
-   final nextSlots=ownerApp&&session?records(await api.call('/owner/calendar')):<Json>[];
+   final nextAdmin=ownerApp&&session?object(await api.call(adminSession?'/admin':'/pandit/dashboard')):<String,dynamic>{};
+   final nextSlots=ownerApp&&session?(adminSession?records(await api.call('/owner/calendar')):records(nextAdmin['slots'])):<Json>[];
    final nextOrders=ownerApp?records(nextAdmin['orders']):session?records(await api.call('/orders')):<Json>[];
    final nextChats=session?records(await api.call('/chats')):<Json>[];
    final inbox=session?object(await api.call('/notifications')):<String,dynamic>{};
@@ -94,24 +98,19 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
  void go(int n){setState(()=>tab=n);}
  Future<Json?> form(String title,List<FieldSpec> fields,{Json initial=const {},String button='Continue'})=>Navigator.push<Json>(context,MaterialPageRoute(builder:(_)=>FieldsPage(title:title,fields:fields,initial:initial,button:button)));
  Future<void> auth(bool register)async{
-  if(ownerApp&&register){
-   try{
-    final setup=object(await api.call('/owner/setup'));
-    if(!mounted)return;
-    final result=await Navigator.push<bool>(context,MaterialPageRoute(builder:(_)=>VerificationPage(setup:setup,onRegister:(d)async{await api.call('/owner/register',body:d);})));
-    if(result==true&&mounted){feed.start();await load();}
-   }catch(e){notify('Owner registration unavailable: '+e.toString());}
-   return;
-  }
   if(!allowLive())return;
-  final d=await form(register?'Create customer account':'Sign in',[
+  final d=await form(register?'Create account':'Sign in',[
    if(register)const FieldSpec('name','Full name'),
    const FieldSpec('email','Email',keyboard:TextInputType.emailAddress),
    if(register)const FieldSpec('phone','Mobile number',keyboard:TextInputType.phone),
    const FieldSpec('password','Password',secret:true),
+   if(register)const FieldSpec('confirm_password','Confirm password',secret:true),
   ]);
   if(d==null||!mounted)return;
-  final ok=await run(()async{await api.call(register?'/register':ownerApp?'/owner/login':'/customer/login',body:d);});
+  if(register&&d['password']!=d['confirm_password']){notify('Passwords do not match.');return;}
+  final payload={...d}..remove('confirm_password');
+  if(register)payload['role']=ownerApp?'pandit':'customer';
+  final ok=await run(()async{await api.call(register?'/register':ownerApp?'/login':'/customer/login',body:payload);});
   if(ok&&mounted){feed.start();await load();}
  }
  Future<bool> requireAccount()async{
@@ -128,10 +127,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
   await run(()async{await push.logout();await api.logout();if(mounted)setState((){user={};admin={};orders=[];slots=[];chats=[];alerts=[];unread=0;inboxUser='';});});
   if(mounted){feed.start();await load();}
  }
- List<String> serviceNames(){
-  if(pandits.isEmpty)return [];
-  return str(pandits.first['specialty']).split(RegExp(r'[,;\n]')).map((x)=>x.trim()).where((x)=>x.isNotEmpty).toSet().toList();
- }
+ Iterable<String> servicesFor(Json pandit)=>str(pandit['specialty']).split(RegExp(r'[,;\n]')).map((name)=>name.trim()).where((name)=>name.isNotEmpty);
+ List<String> serviceNames()=>pandits.expand(servicesFor).toSet().toList();
+ Iterable<Json> providersFor(String ceremony)=>pandits.where((pandit)=>servicesFor(pandit).contains(ceremony));
  String serviceArt(String service){
   final n=service.toLowerCase();
   if(n.contains('ganesh'))return 'ganesh';
@@ -149,7 +147,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
    ceremony=await showDialog<String>(context:context,builder:(ctx)=>SimpleDialog(title:const Text('Select a puja'),children:[for(final n in names)SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,n),child:Text(n))]));
   }
   if(ceremony==null||!mounted)return;
-  final result=await Navigator.push<bool>(context,MaterialPageRoute(builder:(_)=>BookingPage(api:api,pandit:pandits.first,ceremony:ceremony!,config:cfg)));
+  final providers=providersFor(ceremony).toList();
+  if(providers.isEmpty){notify('This ceremony is no longer available.');return;}
+  final provider=providers.firstWhere((pandit)=>(pandit['free_slots'] as num? ?? 0)>0,orElse:()=>providers.first);
+  final result=await Navigator.push<bool>(context,MaterialPageRoute(builder:(_)=>BookingPage(api:api,pandit:provider,ceremony:ceremony!,config:cfg)));
   if(result==true&&mounted){go(1);await load();}
  }
  Future<void> buy(Json p)async{
@@ -178,7 +179,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
   final duration=await showDialog<int>(context:context,builder:(ctx)=>SimpleDialog(title:const Text('Duration'),children:[for(final n in [15,30,45,60,90,120,180])SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,n),child:Text(n.toString()+' minutes'))]));
   if(duration==null||!mounted)return;
   final start=DateTime(date.year,date.month,date.day,tm.hour,tm.minute).toIso8601String();
-  final ok=await run(()async{await api.call('/owner/slots',body:{'start':start,'duration':duration});notify('Availability saved (IST)');});
+  final ok=await run(()async{await api.call(calendarPath+'/slots',body:{'start':start,'duration':duration});notify('Availability saved (IST)');});
   if(ok)await load();
  }
  Future<void> editProduct([Json? p])async{
@@ -194,10 +195,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
  Future<void> editProfile()async{
   if(!await requireAccount())return;
   try{
-   final p=object(await api.call('/owner/profile'));if(!mounted)return;
+   final p=object(await api.call(calendarPath+'/profile'));if(!mounted)return;
    final d=await form('Business profile',[const FieldSpec('name','Display name'),const FieldSpec('city','Service area'),const FieldSpec('specialty','Ceremonies (separated by commas)'),const FieldSpec('bio','About your services'),const FieldSpec('price','Base appointment fee (rupees)'),const FieldSpec('phone','Contact phone')],initial:{...p,'price':(p['price'] as num)~/100},button:'Save profile');
    if(d==null||!mounted)return;
-   final ok=await run(()async{await api.call('/owner/profile',body:{...d,'public_call':p['public_call']==1||p['public_call']==true});});
+   final ok=await run(()async{await api.call(calendarPath+'/profile',body:{...d,'public_call':p['public_call']==1||p['public_call']==true});});
    if(ok)await load();
   }catch(e){notify(e.toString());}
  }
@@ -250,7 +251,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
    Row(children:[QuickTile('Book puja',Icons.calendar_today,()=>book()),QuickTile('Puja essentials',Icons.card_giftcard,()=>go(2)),QuickTile('Chat with Pandit',Icons.headset_mic_outlined,()=>go(3)),QuickTile('Call now',Icons.call_outlined,callOwner)]),
    SectionTitle('Puja services',action:'View all',onTap:()=>book()),
    if(names.isEmpty)const EmptyPanel('No services have been published yet.'),
-   if(names.isNotEmpty)SingleChildScrollView(scrollDirection:Axis.horizontal,child:Row(children:[for(final n in names)SizedBox(width:158,child:PhotoCard(name:n,description:'Personal ceremony appointment',price:money(pandits.first['price']),art:serviceArt(n),button:'Book now',action:()=>book(n)))])),
+   if(names.isNotEmpty)SingleChildScrollView(scrollDirection:Axis.horizontal,child:Row(children:[for(final n in names)SizedBox(width:158,child:PhotoCard(name:n,description:'Personal ceremony appointment',price:money(providersFor(n).first['price']),art:serviceArt(n),button:'Book now',action:()=>book(n)))])),
    const SizedBox(height:15),ShopBanner(onTap:()=>go(2)),
    SectionTitle('Puja essentials',action:'View all',onTap:()=>go(2)),
    if(products.isEmpty)const EmptyPanel('No products have been published yet.'),
@@ -268,12 +269,14 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
    Row(children:[MetricCard('Confirmed bookings',signedIn?str(metrics['bookings'],'0'):'—',Icons.event_available,const Color(0xfff4eefb)),MetricCard('Customers',signedIn?customers.length.toString():'—',Icons.people_outline,const Color(0xffedf7ed))]),
    const SectionTitle('Quick actions'),
    Row(children:[QuickTile('Availability',Icons.event_available,addSlot),QuickTile('Products',Icons.inventory_2_outlined,()=>go(2)),QuickTile('Bookings',Icons.calendar_today,()=>go(1)),QuickTile('Settings',Icons.settings_outlined,()=>go(4))]),
+   if(isAdmin)...[
    SectionTitle('UPI payment reviews',action:'Settings',onTap:paymentSettings),
    if(records(admin['manual_payments']).isEmpty)const EmptyPanel('No submitted UPI payments.'),
    for(final p in records(admin['manual_payments']))Card(child:Padding(padding:const EdgeInsets.all(12),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
     Text(str(p['customer'])+' · '+money(p['amount'])),SelectableText('UTR: '+str(p['reference'])),Text('Status: '+str(p['status'])),
     if(['review','expired'].contains(p['status']))Wrap(spacing:8,children:[FilledButton(onPressed:()=>reviewManual(p,true),child:const Text('Verify receipt')),OutlinedButton(onPressed:()=>reviewManual(p,false),child:const Text('Reject'))])
    ]))),
+   ],
    const SectionTitle('Appointment calendar'),
    Card(color:Colors.white,child:CalendarDatePicker(initialDate:DateTime.now(),firstDate:DateTime.now().subtract(const Duration(days:365)),lastDate:DateTime.now().add(const Duration(days:365)),onDateChanged:(d){final key=d.toIso8601String().substring(0,10);notify(slots.where((s)=>day(s['start'])==key).length.toString()+' scheduled slots');})),
    SectionTitle('Today’s bookings',action:'View all',onTap:()=>go(1)),
@@ -293,11 +296,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
    if(!signedIn)const EmptyPanel('Sign in to view your bookings.'),
    if(signedIn&&orders.isEmpty)const EmptyPanel('No bookings yet.'),
    for(final o in orders)orderTile(o,trailing:!ownerApp&&o['balance'] is num&&o['balance']>0&&['confirmed','pending'].contains(o['status'])?TextButton(onPressed:()=>payBalance(o),child:const Text('Pay balance')):null),
-   if(ownerApp)...[const SectionTitle('Availability'),if(slots.isEmpty)const EmptyPanel('No appointment slots have been added.'),for(final s in slots)Card(child:ListTile(title:Text(stamp(s['start'])),subtitle:Text(s['reserved_by']==null?'Available':'Reserved'),trailing:s['reserved_by']==null?IconButton(icon:const Icon(Icons.delete_outline),onPressed:()async{if(!allowLive())return;final ok=await run(()async{await api.call('/owner/slots/'+Uri.encodeComponent(str(s['id'])),method:'DELETE');});if(ok)await load();}):null))]
+   if(ownerApp)...[const SectionTitle('Availability'),if(slots.isEmpty)const EmptyPanel('No appointment slots have been added.'),for(final s in slots)Card(child:ListTile(title:Text(stamp(s['start'])),subtitle:Text(s['reserved_by']==null?'Available':'Reserved'),trailing:s['reserved_by']==null?IconButton(icon:const Icon(Icons.delete_outline),onPressed:()async{if(!allowLive())return;final ok=await run(()async{await api.call(calendarPath+'/slots/'+Uri.encodeComponent(str(s['id'])),method:'DELETE');});if(ok)await load();}):null))]
   ];
   if(tab==2){
    final ps=ownerApp?records(admin['products']):products;
-   return [const SectionTitle('Puja essentials'),if(ownerApp)FilledButton.icon(onPressed:()=>editProduct(),icon:const Icon(Icons.add),label:const Text('Add product')),if(ps.isEmpty)const EmptyPanel('No products have been published.'),for(final p in ps)productTile(p)];
+   return [const SectionTitle('Puja essentials'),if(ownerApp&&isAdmin)FilledButton.icon(onPressed:()=>editProduct(),icon:const Icon(Icons.add),label:const Text('Add product')),if(ps.isEmpty)const EmptyPanel('No products have been published.'),for(final p in ps)productTile(p)];
   }
   if(tab==3)return [
    if(ownerApp)...[const SectionTitle('Customers'),if(customers.isEmpty)const EmptyPanel('No customers yet.'),for(final u in customers)Card(child:ListTile(title:Text(str(u['name'])),subtitle:Text(str(u['email']))))],
@@ -307,10 +310,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
   ];
   return [
    SectionTitle(ownerApp?'Account & settings':'My account'),
-   if(!signedIn)...[FilledButton(onPressed:()=>auth(false),child:const Text('Sign in')),OutlinedButton(onPressed:()=>auth(true),child:Text(ownerApp?'Register & verify PAN / identity':'Create account'))]
+   if(!signedIn)...[FilledButton(onPressed:()=>auth(false),child:const Text('Sign in')),OutlinedButton(onPressed:()=>auth(true),child:Text('Create account'))]
    else...[Card(child:ListTile(leading:const CircleAvatar(child:Icon(Icons.person_outline)),title:Text(str(user['name'])),subtitle:Text(str(user['email'])))),if(ownerApp)...[
     ListTile(leading:const Icon(Icons.edit_outlined),title:const Text('Business profile'),onTap:editProfile),
-    ListTile(leading:const Icon(Icons.account_balance_wallet_outlined),title:const Text('Payment settings'),onTap:paymentSettings),
+    if(isAdmin)ListTile(leading:const Icon(Icons.account_balance_wallet_outlined),title:const Text('Payment settings'),onTap:paymentSettings),
     const SectionTitle('Notification delivery'),
     if(records(admin['notifications']).isEmpty)const EmptyPanel('No notification records.'),
     for(final n in records(admin['notifications']).take(20))ListTile(title:Text(str(n['channel'])),subtitle:Text(str(n['status']))),

@@ -1,7 +1,7 @@
 name: Vedora native Android checks and APKs
 on:
   push:
-    branches: [main]
+    branches: [main, simple-pandit-registration]
     paths: ['native/**', '.github/workflows/native-flutter.yml']
   workflow_dispatch:
 permissions:

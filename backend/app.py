@@ -225,6 +225,10 @@ def order_alert(c,o,event,detail=''):
     owner=site_owner(c)
     if owner and owner['id']!=o['user_id']:
         app_alert(c,owner['id'],key,'order',title,body,o['id'])
+    if o['slot_id']:
+        slot=one(c,'SELECT pandit_id FROM slots WHERE id=?',(o['slot_id'],))
+        if slot and (not owner or slot['pandit_id']!=owner['id']):
+            app_alert(c,slot['pandit_id'],key,'order',title,body,o['id'])
 
 def queue_reminders(c):
     if STAGING:return
@@ -424,16 +428,13 @@ def get_me(req:Request):
 def register(data:dict):
     role=data.get('role','customer')
     if STAGING:fail(403,'Registration is unavailable in the empty preview.')
-    if role!='customer':fail(403,'Only customer accounts can register on this site. Pandit owners use the separate owner application.')
+    if role not in ('customer','pandit'):fail(403,'Only customer and Pandit accounts can self-register.')
     name=field(data,'name',2,80);email=field(data,'email',5,150).lower();pw=field(data,'password',8,128);mobile=phone(data.get('phone'))
     if not re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+',email):fail(400,'Enter a valid email.')
-    city=field(data,'city',2,100) if role=='pandit' else '';specialty=field(data,'specialty',2,160) if role=='pandit' else ''
-    price=money(data.get('price',0))*100 if role=='pandit' else 0
-    if role=='pandit' and not 100<=price<=10000000:fail(400,'Enter a price between INR 1 and 100,000.')
     id=uid()
     with transaction(True) as c:
         if one(c,'SELECT id FROM users WHERE email=?',(email,)):fail(409,'This email is already registered.')
-        add_user(c,id,name,email,mobile,pw,role,city,specialty,str(data.get('bio',''))[:500],price,int(role=='pandit' and data.get('public_call') is True),int(data.get('notify') is True))
+        add_user(c,id,name,email,mobile,pw,role,notify=int(data.get('notify') is True))
         return login_response(c,one(c,'SELECT * FROM users WHERE id=?',(id,)))
 @app.post('/api/login')
 def login(data:dict):
@@ -454,16 +455,12 @@ def pandits():
     if PRELAUNCH:return []
     with transaction(True) as c:
         expire(c)
-        owner=site_owner(c)
-        if not owner:return []
-        return rows(c,'SELECT u.id,u.name,u.city,u.specialty,u.bio,u.price,u.demo,CASE WHEN u.public_call=1 THEN u.phone ELSE NULL END AS phone,(SELECT count(*) FROM slots s WHERE s.pandit_id=u.id AND s.start>? AND s.reserved_by IS NULL) AS free_slots FROM users u WHERE u.id=? AND u.active=1',(now(),owner['id']))
+        return rows(c,'SELECT u.id,u.name,u.city,u.specialty,u.bio,u.price,u.demo,CASE WHEN u.public_call=1 THEN u.phone ELSE NULL END AS phone,(SELECT count(*) FROM slots s WHERE s.pandit_id=u.id AND s.start>? AND s.reserved_by IS NULL) AS free_slots FROM users u WHERE u.role IN ("pandit","admin") AND u.active=1 AND u.price>0 ORDER BY CASE WHEN u.role="admin" THEN 0 ELSE 1 END,u.name',(now(),))
 @app.get('/api/pandits/{id}/slots')
 def slots(id:str):
     with transaction(True) as c:
         expire(c)
-        owner=site_owner(c)
-        if not owner or owner['id']!=id:fail(404,'Service not available.')
-        return rows(c,'SELECT s.id,s.start,s.end FROM slots s JOIN users u ON u.id=s.pandit_id WHERE s.pandit_id=? AND s.start>? AND s.reserved_by IS NULL AND u.active=1 ORDER BY s.start',(id,now()))
+        return rows(c,'SELECT s.id,s.start,s.end FROM slots s JOIN users u ON u.id=s.pandit_id WHERE s.pandit_id=? AND s.start>? AND s.reserved_by IS NULL AND u.active=1 AND u.role IN ("pandit","admin") AND u.price>0 ORDER BY s.start',(id,now()))
 @app.get('/api/products')
 def products():
     if PRELAUNCH:return []
@@ -475,7 +472,14 @@ def pandit_dashboard(req:Request):
         ss=rows(c,'SELECT s.*,o.status,o.user_id,u.name AS customer,u.phone AS customer_phone FROM slots s LEFT JOIN orders o ON o.id=s.reserved_by LEFT JOIN users u ON u.id=o.user_id WHERE s.pandit_id=? AND s.end>? ORDER BY s.start',(u['id'],now()-86400*7))
         for s in ss:
             if s['status']!='confirmed':s['customer']=None;s['customer_phone']=None
-        return {'slots':ss,'profile':{k:u[k] for k in ('name','city','specialty','bio','price','public_call')}}
+        bookings=rows(c,'SELECT o.* FROM orders o JOIN slots s ON s.id=o.slot_id WHERE s.pandit_id=? ORDER BY o.created DESC LIMIT 200',(u['id'],))
+        orders=[order_detail(c,o) for o in bookings]
+        for order in orders:
+            order['start']=(order.get('appointment') or {}).get('start')
+            order.pop('payments')
+            if order['status']!='confirmed':
+                order.pop('address')
+        return {'slots':ss,'orders':orders,'profile':{k:u[k] for k in ('name','city','specialty','bio','price','public_call')}}
 @app.post('/api/pandit/slots')
 def add_slot(req:Request,data:dict):
     try:
@@ -507,9 +511,8 @@ def create_order(req:Request,data:dict):
         if mode=='offline' and not cfg['allow_offline']:fail(400,'Pay later is not enabled.')
         if kind=='appointment':
             slot_id=field(data,'slot_id',1,64)
-            s=one(c,'SELECT s.*,u.price,u.active FROM slots s JOIN users u ON u.id=s.pandit_id WHERE s.id=? AND s.start>?',(slot_id,created))
-            owner=site_owner(c)
-            if not s or not owner or s['pandit_id']!=owner['id'] or s['reserved_by'] or not s['active']:fail(409,'This slot is no longer available. Choose another time.')
+            s=one(c,'SELECT s.*,u.price,u.active,u.role FROM slots s JOIN users u ON u.id=s.pandit_id WHERE s.id=? AND s.start>?',(slot_id,created))
+            if not s or s['role'] not in ('pandit','admin') or s['price']<=0 or s['reserved_by'] or not s['active']:fail(409,'This slot is no longer available. Choose another time.')
             total=s['price']
             ceremony=field(data,'ceremony',2,80) if data.get('ceremony') else 'Personal appointment'
             venue=field(data,'venue',10,300) if data.get('venue') else ''
@@ -601,8 +604,8 @@ async def razorpay_webhook(req:Request):
 def chat_start(req:Request,data:dict):
     pid=field(data,'pandit_id',1,64)
     with transaction(True) as c:
-        u=me(req,c,('customer',));p=site_owner(c)
-        if p and p['id']!=pid:p=None
+        u=me(req,c,('customer',))
+        p=one(c,'SELECT id FROM users WHERE id=? AND active=1 AND (role="admin" OR (role="pandit" AND price>0))',(pid,))
         if not p:fail(404,'Pandit not available.')
         c.execute('INSERT OR IGNORE INTO chats VALUES(?,?,?,?)',(uid(),u['id'],pid,now()));return {'id':one(c,'SELECT id FROM chats WHERE customer_id=? AND pandit_id=?',(u['id'],pid))['id']}
 @app.get('/api/chats')
@@ -636,7 +639,7 @@ def send_message(req:Request,id:str,data:dict):
 @app.get('/api/notifications')
 def notification_inbox(req:Request):
     with transaction() as c:
-        u=me(req,c,('admin','customer'))
+        u=me(req,c,('admin','customer','pandit'))
         data=rows(c,'SELECT id,kind,title,body,reference,created,read_at FROM app_notifications WHERE user_id=? ORDER BY created DESC,id DESC LIMIT 100',(u['id'],))
         unread=one(c,'SELECT count(*) n FROM app_notifications WHERE user_id=? AND read_at IS NULL',(u['id'],))['n']
         return {'items':data,'unread':unread}
@@ -644,7 +647,7 @@ def notification_inbox(req:Request):
 @app.post('/api/notifications/read')
 def notification_read(req:Request,data:dict):
     with transaction(True) as c:
-        u=me(req,c,('admin','customer'))
+        u=me(req,c,('admin','customer','pandit'))
         if data.get('all') is True:
             c.execute('UPDATE app_notifications SET read_at=? WHERE user_id=? AND read_at IS NULL',(now(),u['id']))
         else:
@@ -660,7 +663,7 @@ def push_register(req:Request,data:dict):
     if not re.fullmatch(r'[A-Za-z0-9_:\-]+',token):fail(400,'Invalid device token.')
     session_hash=hashlib.sha256(req.cookies.get('vedora_session','').encode()).hexdigest()
     with transaction(True) as c:
-        u=me(req,c,('admin','customer'))
+        u=me(req,c,('admin','customer','pandit'))
         if data.get('account_id')!=u['id']:fail(409,'Account has changed. Register this device again.')
         existing=one(c,'SELECT id,user_id,session_hash FROM push_devices WHERE token=?',(token,))
         if existing and existing['user_id']==u['id'] and existing['session_hash']==session_hash:
@@ -674,7 +677,7 @@ def push_register(req:Request,data:dict):
 def push_unregister(req:Request):
     session_hash=hashlib.sha256(req.cookies.get('vedora_session','').encode()).hexdigest()
     with transaction(True) as c:
-        u=me(req,c,('admin','customer'))
+        u=me(req,c,('admin','customer','pandit'))
         c.execute('DELETE FROM push_devices WHERE user_id=? AND session_hash=?',(u['id'],session_hash))
         return {'ok':True}
 
@@ -820,6 +823,21 @@ def owner_account(req,c):
     owner=site_owner(c)
     if not owner:fail(409,'Owner profile is not ready.')
     return owner
+
+@app.get('/api/pandit/profile')
+def pandit_profile(req:Request):
+    with transaction() as c:
+        u=me(req,c,('pandit',))
+        return {k:u[k] for k in ('name','city','specialty','bio','price','phone','public_call')}
+
+@app.post('/api/pandit/profile')
+def pandit_update(req:Request,data:dict):
+    name=field(data,'name',2,80);city=field(data,'city',2,100);specialty=field(data,'specialty',2,160);price=money(data.get('price'))*100
+    if not 100<=price<=10000000:fail(400,'Invalid appointment fee.')
+    with transaction(True) as c:
+        u=me(req,c,('pandit',))
+        c.execute('UPDATE users SET name=?,city=?,specialty=?,bio=?,price=?,phone=?,public_call=? WHERE id=?',(name,city,specialty,str(data.get('bio',''))[:500],price,phone(data.get('phone')),int(data.get('public_call') is True),u['id']))
+        return {'ok':True}
 
 @app.get('/api/owner/profile')
 def owner_profile(req:Request):
