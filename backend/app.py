@@ -112,6 +112,7 @@ def init_db():
     c=connect(); c.execute('PRAGMA journal_mode=WAL')
     c.executescript('''
     CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY,name TEXT NOT NULL,email TEXT UNIQUE COLLATE NOCASE NOT NULL,phone TEXT NOT NULL,pw TEXT NOT NULL,role TEXT NOT NULL CHECK(role IN ('customer','pandit','admin')),city TEXT NOT NULL DEFAULT '',specialty TEXT NOT NULL DEFAULT '',bio TEXT NOT NULL DEFAULT '',price INTEGER NOT NULL DEFAULT 0,public_call INTEGER NOT NULL DEFAULT 0,notify INTEGER NOT NULL DEFAULT 0,active INTEGER NOT NULL DEFAULT 1,demo INTEGER NOT NULL DEFAULT 0,created INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS pandit_codes(pandit_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,code TEXT NOT NULL UNIQUE);
     CREATE TABLE IF NOT EXISTS customer_pandits(customer_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,pandit_id TEXT NOT NULL REFERENCES users(id),CHECK(customer_id<>pandit_id));
     CREATE INDEX IF NOT EXISTS customer_pandits_provider ON customer_pandits(pandit_id,customer_id);
     CREATE TABLE IF NOT EXISTS app_notifications(id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),event_key TEXT NOT NULL,kind TEXT NOT NULL,title TEXT NOT NULL,body TEXT NOT NULL,reference TEXT NOT NULL DEFAULT '',created INTEGER NOT NULL,read_at INTEGER,UNIQUE(user_id,event_key));
@@ -141,6 +142,8 @@ def init_db():
         # Existing empty installations must be able to adopt the first merchant
         # key without a manual database edit. Never rotate an existing key or
         # attach a new merchant to historical gateway payments automatically.
+        for provider in rows(c,'SELECT u.id FROM users u LEFT JOIN pandit_codes pc ON pc.pandit_id=u.id WHERE u.role IN ("pandit","admin") AND pc.pandit_id IS NULL'):
+            assign_pandit_code(c,provider['id'])
         configured_key=env('RAZORPAY_KEY_ID')
         if not STAGING and valid_gateway_key(configured_key) and not one(c,'SELECT id FROM payments WHERE method="online"'):
             c.execute('UPDATE payment_settings SET gateway_key=? WHERE id=1 AND gateway_key=?',(configured_key,''))
@@ -158,8 +161,26 @@ def init_db():
         logging.getLogger('vedora.cleanup').warning('Staging fixture cleanup committed; removed row counts: %s',removed)
 
 
+def generate_pandit_code():
+    alphabet='23456789ABCDEFGHJKMNPQRSTUVWXYZ'
+    return 'VD'+''.join(secrets.choice(alphabet) for _ in range(8))
+
+def assign_pandit_code(c,pandit_id):
+    while True:
+        code=generate_pandit_code()
+        if c.execute('INSERT INTO pandit_codes(pandit_id,code) VALUES(?,?) ON CONFLICT(code) DO NOTHING',(pandit_id,code)).rowcount:
+            return
+
+def account_user(c,r):
+    user=public_user(r)
+    if r['role'] in ('pandit','admin'):
+        code=one(c,'SELECT code FROM pandit_codes WHERE pandit_id=?',(r['id'],))['code']
+        user['pandit_code']=code[:2]+'-'+code[2:6]+'-'+code[6:]
+    return user
+
 def add_user(c,id,name,email,mobile,pw,role,city='',specialty='',bio='',price=0,public_call=0,notify=0,demo=0):
     c.execute('INSERT INTO users(id,name,email,phone,pw,role,city,specialty,bio,price,public_call,notify,demo,created) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',(id,name,email,mobile,password_hash(pw),role,city,specialty,bio,price,public_call,notify,demo,now()))
+    if role in ('pandit','admin'):assign_pandit_code(c,id)
 
 def me(req,c,roles=None,optional=False):
     token=req.cookies.get('vedora_session','')
@@ -175,7 +196,7 @@ def login_response(c,r):
     c.execute('DELETE FROM push_devices WHERE session_hash IN (SELECT token FROM sessions WHERE expires<=?)',(now(),))
     c.execute('DELETE FROM sessions WHERE expires<=?',(now(),))
     c.execute('INSERT INTO sessions VALUES(?,?,?)',(hashlib.sha256(token.encode()).hexdigest(),r['id'],now()+7*86400))
-    res=JSONResponse({'user':public_user(r)}); res.set_cookie('vedora_session',token,max_age=7*86400,httponly=True,secure=SECURE_COOKIE,samesite='strict',path='/'); return res
+    res=JSONResponse({'user':account_user(c,r)}); res.set_cookie('vedora_session',token,max_age=7*86400,httponly=True,secure=SECURE_COOKIE,samesite='strict',path='/'); return res
 
 def site_owner(c):
     return one(c,'SELECT * FROM users WHERE role="admin" AND active=1 ORDER BY created LIMIT 1')
@@ -435,6 +456,9 @@ def linked_pandit(c,customer_id):
     return one(c,'SELECT p.id,p.name,p.city,p.specialty,p.bio,p.price,p.active,CASE WHEN p.public_call=1 THEN p.phone ELSE NULL END AS phone FROM customer_pandits link JOIN users p ON p.id=link.pandit_id WHERE link.customer_id=?',(customer_id,))
 
 def link_pandit(c,customer_id,code):
+    normalized=re.sub(r'[-\s]','',code).upper()
+    match=one(c,'SELECT pandit_id FROM pandit_codes WHERE code=?',(normalized,))
+    if match:code=match['pandit_id']
     existing=linked_pandit(c,customer_id)
     if existing:
         if existing['id']==code:return
@@ -461,7 +485,7 @@ def get_me(req:Request):
     with transaction() as c:
         r=me(req,c,optional=True)
         if not r:return {'user':None}
-        user=public_user(r)
+        user=account_user(c,r)
         if r['role']=='customer':
             provider=linked_pandit(c,r['id'])
             user['pandit']=dict(provider) if provider else None

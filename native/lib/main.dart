@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:url_launcher/url_launcher.dart';
 import 'api.dart';
 import 'design.dart';
@@ -327,7 +328,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
    SectionTitle(ownerApp?'Account & settings':'My account'),
    if(!signedIn)...[FilledButton(onPressed:()=>auth(false),child:const Text('Sign in')),OutlinedButton(onPressed:()=>auth(true),child:Text('Create account'))]
    else...[Card(child:ListTile(leading:const CircleAvatar(child:Icon(Icons.person_outline)),title:Text(str(user['name'])),subtitle:Text(str(user['email'])))),
-    if(ownerApp)SelectableText('Your Pandit code: '+str(user['id'])),
+    if(ownerApp)ListTile(title:const Text('Your Pandit code'),subtitle:SelectableText(str(user['pandit_code'],str(user['id']))),trailing:IconButton(tooltip:'Copy Pandit code',icon:const Icon(Icons.copy),onPressed:()async{await Clipboard.setData(ClipboardData(text:str(user['pandit_code'],str(user['id']))));if(mounted)notify('Pandit code copied');})),
     if(!ownerApp&&object(user['pandit']).isEmpty)OutlinedButton(onPressed:choosePandit,child:const Text('Link your Pandit')),
     if(!ownerApp&&object(user['pandit']).isNotEmpty)ListTile(title:const Text('My Pandit'),subtitle:Text(str(object(user['pandit'])['name']))),
     if(ownerApp)...[
