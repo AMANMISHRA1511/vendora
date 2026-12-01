@@ -31,7 +31,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
  bool get signedIn=>user['id']!=null;
  bool get isAdmin=>user['role']=='admin';
  String get calendarPath=>isAdmin?'/owner':'/pandit';
- bool get preview=>!loaded||previewConfig(cfg);
+ static const registrationBuild=bool.fromEnvironment('REGISTRATION_BUILD');
+ bool get accountMode=>registrationBuild||cfg['accounts_only']==true;
+ bool get preview=>registrationBuild||!loaded||previewConfig(cfg);
  String get ownerName=>site['ready']==true?str(site['name'],'Pandit Ji'):'Pandit Ji';
  List<Json> get customers=>records(admin['users']).where((u)=>u['role']=='customer').toList();
  Json get metrics=>object(admin['metrics']);
@@ -42,11 +44,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
   push=PushController(api,refresh:requestRefresh,opened:(){if(mounted&&!disposed){pushOpenPending=true;requestRefresh();}},report:(message){if(mounted&&!disposed)notify(message);});
   push.initialize().then((_) {if(mounted&&!disposed)requestRefresh();});
   load();
-  feed.start();
-  fallback=Timer.periodic(const Duration(seconds:12),(_){if(!live)requestRefresh();});
+  if(!accountMode)feed.start();
+  fallback=Timer.periodic(const Duration(seconds:12),(_){if(!live&&!accountMode)requestRefresh();});
  }
  @override void didChangeAppLifecycleState(AppLifecycleState state){
-  if(state==AppLifecycleState.resumed){feed.start();requestRefresh();}
+  if(state==AppLifecycleState.resumed){if(!accountMode)feed.start();requestRefresh();}
   else if(state==AppLifecycleState.paused||state==AppLifecycleState.detached){feed.stop();}
  }
  @override void dispose(){disposed=true;WidgetsBinding.instance.removeObserver(this);debounce?.cancel();fallback?.cancel();feed.stop();push.dispose();super.dispose();}
@@ -65,15 +67,18 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
  }
  Future<void> load({bool quiet=false})async{
   await run(()async{
-   final config=object(await api.call('/config'));
-   final nextSite=object(await api.call('/site'));
-   final me=object(object(await api.call('/me'))['user']);
+   final initial=await Future.wait([api.call('/config'),api.call('/me')]);
+   final config=object(initial[0]);
+   final me=object(object(initial[1])['user']);
+   final accounts=registrationBuild||config['accounts_only']==true;
+   final catalog=accounts?<dynamic>[]:await Future.wait([api.call('/site'),api.call('/pandits'),api.call('/products')]);
+   final nextSite=accounts?<String,dynamic>{}:object(catalog[0]);
    final adminSession=me['role']=='admin';
    final allowed=ownerApp?(adminSession||me['role']=='pandit'):me['role']=='customer';
    final nextUser=allowed?me:<String,dynamic>{};
-   final ps=records(await api.call('/pandits'));
-   final pr=records(await api.call('/products'));
-   final session=nextUser['id']!=null && config['accounts_only']!=true;
+   final ps=accounts?<Json>[]:records(catalog[1]);
+   final pr=accounts?<Json>[]:records(catalog[2]);
+   final session=nextUser['id']!=null && !accounts;
    final nextAdmin=ownerApp&&session?object(await api.call(adminSession?'/admin':'/pandit/dashboard')):<String,dynamic>{};
    final nextSlots=ownerApp&&session?(adminSession?records(await api.call('/owner/calendar')):records(nextAdmin['slots'])):<Json>[];
    final nextOrders=ownerApp?records(nextAdmin['orders']):session?records(await api.call('/orders')):<Json>[];
@@ -92,13 +97,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
   },quiet:quiet);
  }
  bool allowLive(){
-  if(preview){notify('The production service is not activated. No real information is collected in this preview.');return false;}
+  if(preview){notify(accountMode?'Bookings and payments are pending activation.':'The production service is not activated. No real information is collected in this preview.');return false;}
   return true;
  }
  void go(int n){setState(()=>tab=n);}
  Future<Json?> form(String title,List<FieldSpec> fields,{Json initial=const {},String button='Continue'})=>Navigator.push<Json>(context,MaterialPageRoute(builder:(_)=>FieldsPage(title:title,fields:fields,initial:initial,button:button)));
  Future<void> auth(bool register)async{
-  if(cfg['accounts_only']!=true && !allowLive())return;
+  if(!accountMode && !allowLive())return;
   final d=await form(register?'Create account':'Sign in',[
    if(register)const FieldSpec('name','Full name'),
    const FieldSpec('email','Email',keyboard:TextInputType.emailAddress),
@@ -111,7 +116,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
   final payload={...d}..remove('confirm_password');
   if(register)payload['role']=ownerApp?'pandit':'customer';
   final ok=await run(()async{await api.call(register?'/register':ownerApp?'/login':'/customer/login',body:payload);});
-  if(ok&&mounted){feed.start();await load();}
+  if(ok&&mounted){if(!accountMode)feed.start();await load();}
  }
  Future<bool> requireAccount()async{
   if(!allowLive())return false;
@@ -125,7 +130,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
  }
  Future<void> logout()async{
   await run(()async{await push.logout();await api.logout();if(mounted)setState((){user={};admin={};orders=[];slots=[];chats=[];alerts=[];unread=0;inboxUser='';});});
-  if(mounted){feed.start();await load();}
+  if(mounted){if(!accountMode)feed.start();await load();}
  }
  Iterable<String> servicesFor(Json pandit)=>str(pandit['specialty']).split(RegExp(r'[,;\n]')).map((name)=>name.trim()).where((name)=>name.isNotEmpty);
  List<String> serviceNames()=>pandits.expand(servicesFor).toSet().toList();
@@ -336,7 +341,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
   appBar:AppBar(backgroundColor:ownerApp?brown:ivory,foregroundColor:ownerApp?Colors.white:maroon,leading:IconButton(icon:const Icon(Icons.menu),onPressed:()=>go(4)),title:Row(children:[const Icon(Icons.local_florist,color:Color(0xffdc942c),size:31),const SizedBox(width:8),Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text('Vedora',style:TextStyle(color:ownerApp?Colors.white:maroon,fontFamily:'serif',fontWeight:FontWeight.bold,fontSize:24)),Text(ownerApp?'Pandit Ji Admin':ownerName,overflow:TextOverflow.ellipsis,style:TextStyle(color:ownerApp?Colors.white70:brown,fontSize:11))]))]),actions:[IconButton(tooltip:'Notifications',onPressed:openNotifications,icon:Badge(isLabelVisible:unread>0,label:Text(unread.toString()),child:const Icon(Icons.notifications_none))),IconButton(tooltip:'Account',icon:const Icon(Icons.person_outline),onPressed:()=>go(4))]),
   body:RefreshIndicator(onRefresh:load,child:ListView(physics:const AlwaysScrollableScrollPhysics(),padding:const EdgeInsets.all(12),children:[
    if(!loaded||busy)const LinearProgressIndicator(),
-   if(loaded&&preview)Padding(padding:const EdgeInsets.symmetric(vertical:6),child:Text(cfg['accounts_only']==true?'Account registration open · Bookings pending':'Read-only preview · Production activation pending',style:const TextStyle(fontSize:11,color:maroon))),
+   if(loaded&&preview)Padding(padding:const EdgeInsets.symmetric(vertical:6),child:Text(accountMode?'Account registration open · Bookings pending':'Read-only preview · Production activation pending',style:const TextStyle(fontSize:11,color:maroon))),
    Text(live?'Live connection active':'Reconnecting · periodic refresh',style:const TextStyle(fontSize:10,color:Color(0xff74665a))),
    if(error.isNotEmpty)EmptyPanel(error,icon:Icons.error_outline),
    ...pages(),

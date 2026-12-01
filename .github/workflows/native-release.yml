@@ -1,6 +1,9 @@
 name: Vedora production release candidates
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['native/pubspec.yaml']
 permissions:
   contents: read
 jobs:
@@ -16,13 +19,19 @@ jobs:
     env:
       APP: ${{ matrix.app }}
       USE_VEDORA_FIREBASE_CLIENT: '1'
-      VEDORA_PRODUCTION_ORIGIN: ${{ vars.VEDORA_PRODUCTION_ORIGIN }}
+      REGISTRATION_BUILD: ${{ github.event_name == 'push' }}
+      VEDORA_PRODUCTION_ORIGIN: ${{ vars.VEDORA_PRODUCTION_ORIGIN || 'https://vedora-production.onrender.com' }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - name: Verify production API readiness
-        run: python native/tools/release_check.py
+        run: |
+          if [ "$REGISTRATION_BUILD" = true ]; then
+            python native/tools/registration_release_check.py
+          else
+            python native/tools/release_check.py
+          fi
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -68,7 +77,7 @@ jobs:
         run: |
           python native/tools/configure_signing.py
           cd native
-          flutter build apk --release --dart-define=OWNER_APP=${{ matrix.app == 'pandit' }} --dart-define=FIREBASE_CONFIGURED=true --dart-define=API_ORIGIN="$VEDORA_PRODUCTION_ORIGIN"
+          flutter build apk --release --dart-define=REGISTRATION_BUILD="$REGISTRATION_BUILD" --dart-define=OWNER_APP=${{ matrix.app == 'pandit' }} --dart-define=FIREBASE_CONFIGURED=true --dart-define=API_ORIGIN="$VEDORA_PRODUCTION_ORIGIN"
       - name: Verify production signature and integrity
         env:
           EXPECTED_FINGERPRINT: ${{ secrets.VEDORA_SIGNING_CERT_SHA256 }}
@@ -98,3 +107,24 @@ jobs:
             Vedora-*-release.apk.sha256
           if-no-files-found: error
           retention-days: 14
+
+  publish-registration:
+    if: github.event_name == 'push'
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: vedora-*-release-candidate
+          merge-multiple: true
+          path: dist
+      - name: Publish signed registration APKs
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum -c Vedora-customer-release.apk.sha256
+          sha256sum -c Vedora-pandit-release.apk.sha256
+          gh release create "registration-${GITHUB_SHA:0:12}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "Vedora account registration" --notes "Signed Customer and Pandit apps for registration and sign-in on the Vedora backend. Booking and payment activation is pending." *.apk *.sha256
