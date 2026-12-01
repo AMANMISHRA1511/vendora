@@ -46,7 +46,7 @@ def install(dsn):
             c.execute(f'CREATE TRIGGER vedora_signal_v1 AFTER INSERT OR UPDATE OR DELETE ON {table} FOR EACH ROW EXECUTE FUNCTION vedora_signal_v1()')
 
 def permitted(event, uid, role):
-    return event.get('scope') == 'public' or role == 'admin' or (role == 'customer' and bool(uid) and event.get('customer') == uid)
+    return event.get('scope') == 'public' or role == 'admin' or (role in ('customer','pandit') and bool(uid) and event.get('customer') == uid)
 
 class Broker:
     def __init__(self):
