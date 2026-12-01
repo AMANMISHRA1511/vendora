@@ -454,16 +454,12 @@ def pandits():
     if PRELAUNCH:return []
     with transaction(True) as c:
         expire(c)
-        owner=site_owner(c)
-        if not owner:return []
-        return rows(c,'SELECT u.id,u.name,u.city,u.specialty,u.bio,u.price,u.demo,CASE WHEN u.public_call=1 THEN u.phone ELSE NULL END AS phone,(SELECT count(*) FROM slots s WHERE s.pandit_id=u.id AND s.start>? AND s.reserved_by IS NULL) AS free_slots FROM users u WHERE u.id=? AND u.active=1',(now(),owner['id']))
+        return rows(c,'SELECT u.id,u.name,u.city,u.specialty,u.bio,u.price,u.demo,CASE WHEN u.public_call=1 THEN u.phone ELSE NULL END AS phone,(SELECT count(*) FROM slots s WHERE s.pandit_id=u.id AND s.start>? AND s.reserved_by IS NULL) AS free_slots FROM users u WHERE u.role IN ("pandit","admin") AND u.active=1 AND u.price>0 ORDER BY u.name',(now(),))
 @app.get('/api/pandits/{id}/slots')
 def slots(id:str):
     with transaction(True) as c:
         expire(c)
-        owner=site_owner(c)
-        if not owner or owner['id']!=id:fail(404,'Service not available.')
-        return rows(c,'SELECT s.id,s.start,s.end FROM slots s JOIN users u ON u.id=s.pandit_id WHERE s.pandit_id=? AND s.start>? AND s.reserved_by IS NULL AND u.active=1 ORDER BY s.start',(id,now()))
+        return rows(c,'SELECT s.id,s.start,s.end FROM slots s JOIN users u ON u.id=s.pandit_id WHERE s.pandit_id=? AND s.start>? AND s.reserved_by IS NULL AND u.active=1 AND u.role IN ("pandit","admin") AND u.price>0 ORDER BY s.start',(id,now()))
 @app.get('/api/products')
 def products():
     if PRELAUNCH:return []
@@ -507,9 +503,8 @@ def create_order(req:Request,data:dict):
         if mode=='offline' and not cfg['allow_offline']:fail(400,'Pay later is not enabled.')
         if kind=='appointment':
             slot_id=field(data,'slot_id',1,64)
-            s=one(c,'SELECT s.*,u.price,u.active FROM slots s JOIN users u ON u.id=s.pandit_id WHERE s.id=? AND s.start>?',(slot_id,created))
-            owner=site_owner(c)
-            if not s or not owner or s['pandit_id']!=owner['id'] or s['reserved_by'] or not s['active']:fail(409,'This slot is no longer available. Choose another time.')
+            s=one(c,'SELECT s.*,u.price,u.active,u.role FROM slots s JOIN users u ON u.id=s.pandit_id WHERE s.id=? AND s.start>?',(slot_id,created))
+            if not s or s['role'] not in ('pandit','admin') or s['price']<=0 or s['reserved_by'] or not s['active']:fail(409,'This slot is no longer available. Choose another time.')
             total=s['price']
             ceremony=field(data,'ceremony',2,80) if data.get('ceremony') else 'Personal appointment'
             venue=field(data,'venue',10,300) if data.get('venue') else ''
