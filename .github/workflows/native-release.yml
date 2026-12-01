@@ -1,0 +1,97 @@
+name: Vedora production release candidates
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    environment: production
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [customer, pandit]
+    env:
+      APP: ${{ matrix.app }}
+      VEDORA_PRODUCTION_ORIGIN: ${{ vars.VEDORA_PRODUCTION_ORIGIN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify production API readiness
+        run: python native/tools/release_check.py
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Generate Android shell
+        run: |
+          flutter create --no-pub --platforms=android --org com.vedora.nativeapp --project-name "$APP" "$RUNNER_TEMP/vedora-shell"
+          cp -R "$RUNNER_TEMP/vedora-shell/android" native/android
+          python - <<'PY'
+          import pathlib, os
+          p=pathlib.Path('native/android/app/src/main/AndroidManifest.xml')
+          s=p.read_text().replace('<application','<uses-permission android:name="android.permission.INTERNET"/>\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>\n    <application android:allowBackup="false" android:usesCleartextTraffic="false"',1)
+          s=s.replace('android:label="'+os.environ['APP']+'"','android:label="Vedora '+os.environ['APP'].title()+'"')
+          s=s.replace('<activity','<meta-data android:name="firebase_messaging_auto_init_enabled" android:value="false"/>\n        <meta-data android:name="firebase_analytics_collection_enabled" android:value="false"/>\n        <activity',1)
+          p.write_text(s)
+          p=pathlib.Path('native/android/app/build.gradle.kts')
+          p.write_text(p.read_text().replace('minSdk = flutter.minSdkVersion','minSdk = 24'))
+          PY
+      - name: Configure matching Firebase Android client
+        env:
+          FIREBASE_CUSTOMER_CONFIG: ${{ secrets.FIREBASE_CUSTOMER_GOOGLE_SERVICES_JSON }}
+          FIREBASE_PANDIT_CONFIG: ${{ secrets.FIREBASE_PANDIT_GOOGLE_SERVICES_JSON }}
+        run: python native/tools/configure_firebase.py
+      - name: Analyze and test
+        working-directory: native
+        run: |
+          test "$FIREBASE_CONFIGURED" = true
+          flutter pub get
+          flutter analyze --no-fatal-infos
+          flutter test
+      - name: Configure signing and build production APK
+        env:
+          VEDORA_SIGNING_KEYSTORE_BASE64: ${{ secrets.VEDORA_SIGNING_KEYSTORE_BASE64 }}
+          VEDORA_SIGNING_STORE_PASSWORD: ${{ secrets.VEDORA_SIGNING_STORE_PASSWORD }}
+          VEDORA_SIGNING_KEY_PASSWORD: ${{ secrets.VEDORA_SIGNING_KEY_PASSWORD }}
+          VEDORA_SIGNING_KEY_ALIAS: ${{ secrets.VEDORA_SIGNING_KEY_ALIAS }}
+          VEDORA_SIGNING_CERT_SHA256: ${{ secrets.VEDORA_SIGNING_CERT_SHA256 }}
+        run: |
+          python native/tools/configure_signing.py
+          cd native
+          flutter build apk --release --dart-define=OWNER_APP=${{ matrix.app == 'pandit' }} --dart-define=FIREBASE_CONFIGURED=true --dart-define=API_ORIGIN="$VEDORA_PRODUCTION_ORIGIN"
+      - name: Verify production signature and integrity
+        env:
+          EXPECTED_FINGERPRINT: ${{ secrets.VEDORA_SIGNING_CERT_SHA256 }}
+        run: |
+          apk="native/build/app/outputs/flutter-apk/app-release.apk"
+          signer="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)"
+          "$signer" verify --verbose --print-certs "$apk" > "$RUNNER_TEMP/vedora-signature.txt"
+          python - <<'PY'
+          import os,re,pathlib
+          s=(pathlib.Path(os.environ['RUNNER_TEMP'])/'vedora-signature.txt').read_text()
+          cert=re.search(r'Signer #1 certificate SHA-256 digest:\s*([0-9a-fA-F]+)',s)
+          expected=re.sub(r'[^0-9a-fA-F]','',os.environ['EXPECTED_FINGERPRINT']).lower()
+          if not cert or cert.group(1).lower()!=expected:raise SystemExit('Release signing certificate mismatch')
+          if 'CN=Android Debug' in s:raise SystemExit('Debug signer is forbidden')
+          print('Release certificate verified')
+          PY
+          cp "$apk" "Vedora-$APP-release.apk"
+          sha256sum "Vedora-$APP-release.apk" > "Vedora-$APP-release.apk.sha256"
+      - name: Remove temporary private signing file
+        if: always()
+        run: rm -f "$RUNNER_TEMP/vedora-release.jks"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vedora-${{ matrix.app }}-release-candidate
+          path: |
+            Vedora-*-release.apk
+            Vedora-*-release.apk.sha256
+          if-no-files-found: error
+          retention-days: 14

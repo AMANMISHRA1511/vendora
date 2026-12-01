@@ -877,6 +877,13 @@ async def live_events(req:Request):
         finally:broker.remove(q)
     return StreamingResponse(events(),media_type='text/event-stream',headers={'Cache-Control':'no-store','X-Accel-Buffering':'no'})
 
+@app.get('/api/release-readiness')
+def release_readiness():
+    with transaction() as c:
+        owner=site_owner(c)
+        verified=bool(not STAGING and owner and one(c,'SELECT owner_id FROM owner_verification WHERE owner_id=?',(owner['id'],)))
+        return {'verified_owner':verified,'secure_cookies':SECURE_COOKIE,'production_database_confirmed':bool(not STAGING and DATABASE_URL and env('PRODUCTION_DATABASE_CONFIRMED')=='1')}
+
 @app.get('/api/app-version')
 def app_version(audience:str='customer'):
     if audience not in ('customer','pandit'):fail(400,'Unknown app.')

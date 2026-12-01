@@ -40,7 +40,10 @@ jobs:
         with:
           node-version: '22'
       - run: pip install -r backend/requirements.txt
-      - run: python -m compileall -q backend
+      - run: python -m compileall -q backend native/tools
+      - name: Release safety tests
+        working-directory: native/tools
+        run: python -m unittest test_release_check
       - run: |
           node --check backend/static/app.js
           node --check backend/static/owner.js
