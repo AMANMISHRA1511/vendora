@@ -471,7 +471,7 @@ def pandit_dashboard(req:Request):
         ss=rows(c,'SELECT s.*,o.status,o.user_id,u.name AS customer,u.phone AS customer_phone FROM slots s LEFT JOIN orders o ON o.id=s.reserved_by LEFT JOIN users u ON u.id=o.user_id WHERE s.pandit_id=? AND s.end>? ORDER BY s.start',(u['id'],now()-86400*7))
         for s in ss:
             if s['status']!='confirmed':s['customer']=None;s['customer_phone']=None
-        return {'slots':ss,'profile':{k:u[k] for k in ('name','city','specialty','bio','price','public_call')}}
+        return {'slots':ss,'orders':[order_detail(c,o) for o in c.execute('SELECT o.* FROM orders o JOIN slots s ON s.id=o.slot_id WHERE s.pandit_id=? ORDER BY o.created DESC',(u['id'],))],'profile':{k:u[k] for k in ('name','city','specialty','bio','price','public_call')}}
 @app.post('/api/pandit/slots')
 def add_slot(req:Request,data:dict):
     try:
@@ -815,6 +815,21 @@ def owner_account(req,c):
     owner=site_owner(c)
     if not owner:fail(409,'Owner profile is not ready.')
     return owner
+
+@app.get('/api/pandit/profile')
+def pandit_profile(req:Request):
+    with transaction() as c:
+        u=me(req,c,('pandit',))
+        return {k:u[k] for k in ('name','city','specialty','bio','price','phone','public_call')}
+
+@app.post('/api/pandit/profile')
+def pandit_update(req:Request,data:dict):
+    name=field(data,'name',2,80);city=field(data,'city',2,100);specialty=field(data,'specialty',2,160);price=money(data.get('price'))*100
+    if not 100<=price<=10000000:fail(400,'Invalid appointment fee.')
+    with transaction(True) as c:
+        u=me(req,c,('pandit',))
+        c.execute('UPDATE users SET name=?,city=?,specialty=?,bio=?,price=?,phone=?,public_call=? WHERE id=?',(name,city,specialty,str(data.get('bio',''))[:500],price,phone(data.get('phone')),int(data.get('public_call') is True),u['id']))
+        return {'ok':True}
 
 @app.get('/api/owner/profile')
 def owner_profile(req:Request):
