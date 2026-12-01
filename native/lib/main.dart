@@ -94,24 +94,19 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
  void go(int n){setState(()=>tab=n);}
  Future<Json?> form(String title,List<FieldSpec> fields,{Json initial=const {},String button='Continue'})=>Navigator.push<Json>(context,MaterialPageRoute(builder:(_)=>FieldsPage(title:title,fields:fields,initial:initial,button:button)));
  Future<void> auth(bool register)async{
-  if(ownerApp&&register){
-   try{
-    final setup=object(await api.call('/owner/setup'));
-    if(!mounted)return;
-    final result=await Navigator.push<bool>(context,MaterialPageRoute(builder:(_)=>VerificationPage(setup:setup,onRegister:(d)async{await api.call('/owner/register',body:d);})));
-    if(result==true&&mounted){feed.start();await load();}
-   }catch(e){notify('Owner registration unavailable: '+e.toString());}
-   return;
-  }
   if(!allowLive())return;
-  final d=await form(register?'Create customer account':'Sign in',[
+  final d=await form(register?'Create account':'Sign in',[
    if(register)const FieldSpec('name','Full name'),
    const FieldSpec('email','Email',keyboard:TextInputType.emailAddress),
    if(register)const FieldSpec('phone','Mobile number',keyboard:TextInputType.phone),
    const FieldSpec('password','Password',secret:true),
+   if(register)const FieldSpec('confirm_password','Confirm password',secret:true),
   ]);
   if(d==null||!mounted)return;
-  final ok=await run(()async{await api.call(register?'/register':ownerApp?'/owner/login':'/customer/login',body:d);});
+  if(register&&d['password']!=d['confirm_password']){notify('Passwords do not match.');return;}
+  final payload={...d}..remove('confirm_password');
+  if(register)payload['role']=ownerApp?'pandit':'customer';
+  final ok=await run(()async{await api.call(register?'/register':ownerApp?'/login':'/customer/login',body:payload);});
   if(ok&&mounted){feed.start();await load();}
  }
  Future<bool> requireAccount()async{
@@ -307,7 +302,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
   ];
   return [
    SectionTitle(ownerApp?'Account & settings':'My account'),
-   if(!signedIn)...[FilledButton(onPressed:()=>auth(false),child:const Text('Sign in')),OutlinedButton(onPressed:()=>auth(true),child:Text(ownerApp?'Register & verify PAN / identity':'Create account'))]
+   if(!signedIn)...[FilledButton(onPressed:()=>auth(false),child:const Text('Sign in')),OutlinedButton(onPressed:()=>auth(true),child:Text('Create account'))]
    else...[Card(child:ListTile(leading:const CircleAvatar(child:Icon(Icons.person_outline)),title:Text(str(user['name'])),subtitle:Text(str(user['email'])))),if(ownerApp)...[
     ListTile(leading:const Icon(Icons.edit_outlined),title:const Text('Business profile'),onTap:editProfile),
     ListTile(leading:const Icon(Icons.account_balance_wallet_outlined),title:const Text('Payment settings'),onTap:paymentSettings),
