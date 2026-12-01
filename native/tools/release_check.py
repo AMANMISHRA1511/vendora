@@ -29,7 +29,7 @@ def missing(health,config,site,setup,readiness):
       'No preview or demo mode':config.get('staging') is False and config.get('demo') is False,
       'Verified owner':site.get('ready') is True and readiness.get('verified_owner') is True,
       'Identity provider':setup.get('kyc_ready') is True,
-      'Live payment gateway':config.get('online') is True and config.get('gateway_test') is False and str(config.get('key','')).startswith('rzp_live_'),
+      'Configured payment method':config.get('gateway_test') is False and ((config.get('online') is True and str(config.get('key','')).startswith('rzp_live_')) or (config.get('manual') is True and (bool(str(config.get('upi_id') or '').strip()) or config.get('has_qr') is True))),
       'Firebase push server':config.get('push_ready') is True,
       'No paid SMS/WhatsApp':config.get('paid_sms') is False and config.get('paid_whatsapp') is False,
       'Secure production configuration':readiness.get('secure_cookies') is True and readiness.get('production_database_confirmed') is True,

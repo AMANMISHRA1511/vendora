@@ -13,7 +13,13 @@ class ReleaseChecks(unittest.TestCase):
         config={'staging':False,'demo':False,'online':True,'gateway_test':True,'key':'rzp_test_example','push_ready':True,'paid_sms':False,'paid_whatsapp':False}
         site={'ready':True};setup={'kyc_ready':True}
         readiness={'verified_owner':True,'secure_cookies':True,'production_database_confirmed':True}
-        self.assertEqual(missing(health,config,site,setup,readiness),['Live payment gateway'])
+        self.assertEqual(missing(health,config,site,setup,readiness),['Configured payment method'])
         config.update(gateway_test=False,key='rzp_live_example')
         self.assertEqual(missing(health,config,site,setup,readiness),[])
+        config.update(online=False,key='',manual=True,upi_id='merchant@upi')
+        self.assertEqual(missing(health,config,site,setup,readiness),[])
+        config.update(upi_id='',has_qr=True)
+        self.assertEqual(missing(health,config,site,setup,readiness),[])
+        config.update(has_qr=False)
+        self.assertEqual(missing(health,config,site,setup,readiness),['Configured payment method'])
 if __name__=='__main__':unittest.main()

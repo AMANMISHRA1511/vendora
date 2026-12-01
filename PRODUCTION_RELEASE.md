@@ -1,6 +1,6 @@
 # Production Android release and Uptodown
 
-The preview build must not be submitted as a production application. The release workflow is manually triggered on main in the production environment. It checks the separate HTTPS production API, verified owner, live Razorpay configuration, Firebase configuration, secure cookies, and operator-confirmed durable database. Configuration checks are not evidence of real KYC/payment/device success.
+The preview build must not be submitted as a production application. The release workflow is manually triggered on main in the production environment. It checks the separate HTTPS production API, verified owner, live Razorpay or configured direct UPI with manual bank verification, Firebase configuration, secure cookies, and operator-confirmed durable database. Configuration checks are not evidence of real KYC/payment/device success.
 
 The current free Render database expires December 30, 2026. Do not activate real customer data in that database. Use a durable PostgreSQL service with backups, test restore and confirm retention before setting PRODUCTION_DATABASE_CONFIRMED=1 on the production backend. Keep staging separate. No paid plan is enabled by this change.
 
@@ -8,7 +8,7 @@ Create the GitHub production environment and set VEDORA_PRODUCTION_ORIGIN as an 
 
 After the signed artifacts are available, install them on actual Android devices (uninstall earlier debug builds if the signer differs). Test registration, verified owner onboarding, booking concurrency, stock, paid order verification/webhooks, refund/review flow, chat, notification delivery and logout. Test against legitimate controlled accounts; no seeded data in production. Review privacy policy and terms, accurate screenshots, permissions, provider disclosures and app metadata. Submit each verified release APK to the authenticated Uptodown developer account; publication remains subject to editorial review.
 
-External requirements: durable database access, authorized identity provider, live merchant configuration, Firebase project/service account, developer-controlled signing key, and Uptodown account authorization. These are not created or simulated by CI.
+External requirements: durable database access, authorized identity provider, configured merchant payment method, Firebase project/service account, developer-controlled signing key, and Uptodown account authorization. These are not created or simulated by CI.
 
 ## Locked production service on Neon
 
@@ -27,3 +27,5 @@ On a private Linux terminal belonging to the repository owner, run `bash native/
 ## Private verified owner onboarding before release
 
 The default pre-launch lock still rejects all business writes. Once an authorized verifier is configured, the operator can explicitly enable `OWNER_ONBOARDING_MODE=1` while retaining `PRELAUNCH_MODE=1`, `STAGING_MODE=0`, `DEMO_MODE=0`, HTTPS secure cookies and the production PostgreSQL database. Configure a private setup invitation and the real provider's verification settings first. Visit `/owner-onboarding` for the one-time private setup form. The only new allowed business write is single-owner registration with the valid signed PAN/identity receipt and invitation. No customers, appointments, payments, messages, notifications or public owner data are enabled. The readiness endpoint exposes `owner_identity_recorded` separately from `verified_owner`; production release still fails while pre-launch is active. Never use CI receipts in a deployed environment. Disable the onboarding flag after the verified owner has registered. This administrative page is not a customer web storefront.
+
+Direct UPI is an alternative to Razorpay. The release check accepts a configured UPI ID or QR, but real bank receipt verification and controlled transaction testing are still required. Never approve a reference alone. The prelaunch lock remains mandatory until authorized activation.
