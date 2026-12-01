@@ -1,0 +1,11 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Create an account | Vedora</title><link rel="stylesheet" href="/static/styles.css"></head>
+<body><header><div class="top"><a class="brand" href="/"><img src="/static/icon.svg" alt="">Vedora</a></div></header>
+<main><section class="card"><h1>Vedora account</h1><p role="status">__MESSAGE__</p>
+<form action="/register" method="post" __FORM_HIDDEN__>
+<label class="field">Account type<select name="role"><option value="customer">Customer</option><option value="pandit">Pandit</option></select></label>
+<label class="field">Full name<input name="name" autocomplete="name" minlength="2" maxlength="80" required></label>
+<label class="field">Email<input name="email" type="email" autocomplete="email" maxlength="150" required></label>
+<label class="field">Mobile number<input name="phone" type="tel" autocomplete="tel" required></label>
+<label class="field">Password<input name="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required></label>
+<button type="submit">Create account</button></form><p><a href="/#account">My account</a></p></section></main></body></html>
