@@ -17,3 +17,5 @@ Set `PRELAUNCH_MODE=1`, `DEMO_MODE=0`, `STAGING_MODE=0`, `REQUIRE_DATABASE_URL=1
 ## Provider credential validation
 
 The initial empty payment-settings row adopts the server Razorpay Key ID only after pre-launch is disabled and only when no online payment history exists. Existing merchant IDs are never automatically rotated. Online checkout requires the stored Key ID to match `RAZORPAY_KEY_ID` and both the server API secret and webhook secret. A merchant change requires reconciling pending payments before changing the server and owner configuration. Firebase readiness requires parseable service-account credentials belonging to the configured project; a configured project ID alone does not enable push. Tests use isolated CI fixtures and do not send real payments or push messages.
+
+The verified Vedora Android client config is bundled; the official client JSON secrets remain optional overrides. CI validates package/project matching and rejects server credentials. Production still requires a separately authorized FCM server service account and stable Android signing credentials.

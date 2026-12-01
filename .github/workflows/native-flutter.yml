@@ -16,6 +16,7 @@ jobs:
         app: [customer, pandit]
     env:
       APP: ${{ matrix.app }}
+      USE_VEDORA_FIREBASE_CLIENT: '1'
       FIREBASE_CUSTOMER_CONFIG: ${{ secrets.FIREBASE_CUSTOMER_GOOGLE_SERVICES_JSON }}
       FIREBASE_PANDIT_CONFIG: ${{ secrets.FIREBASE_PANDIT_GOOGLE_SERVICES_JSON }}
     steps:
@@ -45,6 +46,7 @@ jobs:
           PY
       - name: Configure optional Firebase client
         run: |
+          (cd native/tools && python -m unittest test_firebase_config)
           python native/tools/configure_firebase.py
       - name: Check Android package namespaces
         run: |

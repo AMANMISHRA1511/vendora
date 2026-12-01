@@ -15,6 +15,7 @@ jobs:
         app: [customer, pandit]
     env:
       APP: ${{ matrix.app }}
+      USE_VEDORA_FIREBASE_CLIENT: '1'
       VEDORA_PRODUCTION_ORIGIN: ${{ vars.VEDORA_PRODUCTION_ORIGIN }}
     steps:
       - uses: actions/checkout@v4
@@ -47,7 +48,9 @@ jobs:
         env:
           FIREBASE_CUSTOMER_CONFIG: ${{ secrets.FIREBASE_CUSTOMER_GOOGLE_SERVICES_JSON }}
           FIREBASE_PANDIT_CONFIG: ${{ secrets.FIREBASE_PANDIT_GOOGLE_SERVICES_JSON }}
-        run: python native/tools/configure_firebase.py
+        run: |
+          (cd native/tools && python -m unittest test_firebase_config)
+          python native/tools/configure_firebase.py
       - name: Analyze and test
         working-directory: native
         run: |

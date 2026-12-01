@@ -1,0 +1,35 @@
+{
+  "project_info": {
+    "project_number": "363217990951",
+    "project_id": "vedora-9f65c"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:363217990951:android:3dea5f3face32c57c4e502",
+        "android_client_info": {
+          "package_name": "com.vedora.nativeapp.customer"
+        }
+      },
+      "api_key": [
+        {
+          "current_key": "AIzaSyDwSDFY_haJeAwadGSsPOlI673lOIKk6-k"
+        }
+      ]
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:363217990951:android:ac6d4dca9ff870d3c4e502",
+        "android_client_info": {
+          "package_name": "com.vedora.nativeapp.pandit"
+        }
+      },
+      "api_key": [
+        {
+          "current_key": "AIzaSyDwSDFY_haJeAwadGSsPOlI673lOIKk6-k"
+        }
+      ]
+    }
+  ],
+  "configuration_version": "1"
+}
