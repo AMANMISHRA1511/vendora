@@ -7,6 +7,7 @@ import 'forms.dart';
 import 'checkout.dart';
 import 'notifications.dart';
 import 'push.dart';
+import 'payment_settings.dart';
 
 final api=Api();
 void main()=>runApp(MaterialApp(debugShowCheckedModeBanner:false,title:ownerApp?'Vedora Pandit':'Vedora Customer',theme:vedoraTheme(),home:const Home()));
@@ -204,13 +205,18 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
   if(!await requireAccount())return;
   try{
    final p=object(await api.call('/admin/payment-settings'));if(!mounted)return;
-   final d=await form('Payment settings',[
-    const FieldSpec('gateway_key','Razorpay Key ID'),const FieldSpec('upi_id','Merchant UPI ID'),const FieldSpec('merchant_name','Merchant name'),const FieldSpec('advance_percent','Advance percentage'),
-   ],initial:p,button:'Save settings');
+   final d=await Navigator.push<Json>(context,MaterialPageRoute(builder:(_)=>PaymentSettingsPage(initial:p)));
    if(d==null||!mounted)return;
-   final ok=await run(()async{await api.call('/admin/payment-settings',body:{...d,'allow_offline':p['allow_offline']==1||p['allow_offline']==true});});
-   if(ok){notify('Settings saved. Live gateway requires private server credentials.');await load();}
+   final ok=await run(()async{await api.call('/admin/payment-settings',body:d);});
+   if(ok){notify('Payment settings saved. Direct UPI requires bank verification.');await load();}
   }catch(e){notify(e.toString());}
+ }
+ Future<void> reviewManual(Json p,bool approve)async{
+  if(!await requireAccount()||!mounted)return;
+  final confirmed=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:Text(approve?'Confirm bank receipt':'Reject payment'),content:Text(approve?'Confirm that your bank actually received '+money(p['amount'])+' with reference '+str(p['reference'])+'. A screenshot or reference alone is not proof.':'Reject this submitted reference? Check the bank first.'),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancel')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:Text(approve?'Bank receipt verified':'Reject'))]));
+  if(confirmed!=true||!mounted)return;
+  final ok=await run(()async{await api.call('/admin/payments/'+Uri.encodeComponent(str(p['id']))+'/review',body:{'approve':approve,'bank_verified':approve});});
+  if(ok)await load();
  }
  Future<void> startChat()async{
   if(!await requireAccount())return;
@@ -262,6 +268,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
    Row(children:[MetricCard('Confirmed bookings',signedIn?str(metrics['bookings'],'0'):'—',Icons.event_available,const Color(0xfff4eefb)),MetricCard('Customers',signedIn?customers.length.toString():'—',Icons.people_outline,const Color(0xffedf7ed))]),
    const SectionTitle('Quick actions'),
    Row(children:[QuickTile('Availability',Icons.event_available,addSlot),QuickTile('Products',Icons.inventory_2_outlined,()=>go(2)),QuickTile('Bookings',Icons.calendar_today,()=>go(1)),QuickTile('Settings',Icons.settings_outlined,()=>go(4))]),
+   SectionTitle('UPI payment reviews',action:'Settings',onTap:paymentSettings),
+   if(records(admin['manual_payments']).isEmpty)const EmptyPanel('No submitted UPI payments.'),
+   for(final p in records(admin['manual_payments']))Card(child:Padding(padding:const EdgeInsets.all(12),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+    Text(str(p['customer'])+' · '+money(p['amount'])),SelectableText('UTR: '+str(p['reference'])),Text('Status: '+str(p['status'])),
+    if(['review','expired'].contains(p['status']))Wrap(spacing:8,children:[FilledButton(onPressed:()=>reviewManual(p,true),child:const Text('Verify receipt')),OutlinedButton(onPressed:()=>reviewManual(p,false),child:const Text('Reject'))])
+   ]))),
    const SectionTitle('Appointment calendar'),
    Card(color:Colors.white,child:CalendarDatePicker(initialDate:DateTime.now(),firstDate:DateTime.now().subtract(const Duration(days:365)),lastDate:DateTime.now().add(const Duration(days:365)),onDateChanged:(d){final key=d.toIso8601String().substring(0,10);notify(slots.where((s)=>day(s['start'])==key).length.toString()+' scheduled slots');})),
    SectionTitle('Today’s bookings',action:'View all',onTap:()=>go(1)),
