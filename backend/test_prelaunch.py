@@ -29,20 +29,34 @@ import app as module
 with patch.dict(os.environ, {'ENABLE_PUBLIC_REGISTRATION':'1','STAGING_MODE':'0','DEMO_MODE':'0'}), patch.object(module, 'SECURE_COOKIE', True):
     with TestClient(app, base_url='https://testserver') as client:
         assert client.get('/api/config').json()['accounts_only']
-        for role in ('pandit','customer'):
-            account={'role':role,'name':'CI Account','phone':'+919000000001',
-                     'email':role+'-registration@invalid.test','password':'ci-only-password'}
-            response=client.post('/api/register', json=account)
-            assert response.status_code==200, response.text
-            user_id=response.json()['user']['id']
-            try:
-                assert client.get('/api/me').json()['user']['role']==role
-                assert client.post('/api/register',json=account).status_code==409
-                assert client.post('/api/logout').status_code==200
-                assert client.post('/api/login',json=account).status_code==200
-                assert client.post('/api/orders',json={}).status_code==403
-            finally:
-                with transaction(True) as c:
-                    c.execute('DELETE FROM sessions WHERE user_id=?',(user_id,))
-                    c.execute('DELETE FROM users WHERE id=?',(user_id,))
+        def signup(role, label, provider=None):
+            account={'role':role,'name':'CI '+label,'phone':'+919000000001',
+                     'email':label+'@invalid.test','password':'ci-only-password'}
+            if provider:account['pandit_id']=provider
+            session=TestClient(app,base_url='https://testserver')
+            response=session.post('/api/register',json=account)
+            assert response.status_code==200,response.text
+            assert session.post('/api/register',json=account).status_code==409
+            assert session.post('/api/logout').status_code==200
+            assert session.post('/api/login',json=account).status_code==200
+            return session,response.json()['user']['id']
+
+        a,aid=signup('pandit','provider-a')
+        b,bid=signup('pandit','provider-b')
+        x,xid=signup('customer','customer-x',aid)
+        y,yid=signup('customer','customer-y',aid)
+        z,zid=signup('customer','customer-z',bid)
+        for session,provider in ((x,aid),(y,aid),(z,bid)):
+            assert session.get('/api/me').json()['user']['pandit']['id']==provider
+            assert [p['id'] for p in session.get('/api/pandits').json()]==[provider]
+            assert session.get('/api/site').json()['id']==provider
+            assert session.get('/api/pandit/customers').status_code==403
+        assert {u['id'] for u in a.get('/api/pandit/customers').json()}=={xid,yid}
+        assert [u['id'] for u in b.get('/api/pandit/customers').json()]==[zid]
+        assert x.post('/api/customer/pandit',json={'pandit_id':bid}).status_code==409
+        assert x.post('/api/orders',json={}).status_code==403
         assert client.post('/api/register',json={'role':'admin'}).status_code==403
+        with transaction(True) as c:
+            for user_id in (xid,yid,zid,aid,bid):
+                c.execute('DELETE FROM sessions WHERE user_id=?',(user_id,))
+                c.execute('DELETE FROM users WHERE id=?',(user_id,))

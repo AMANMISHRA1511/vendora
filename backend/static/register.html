@@ -4,6 +4,7 @@
 <main><section class="card"><h1>Vedora account</h1><p role="status">__MESSAGE__</p>
 <form action="/register" method="post" __FORM_HIDDEN__>
 <label class="field">Account type<select name="role"><option value="customer">Customer</option><option value="pandit">Pandit</option></select></label>
+<label class="field">Pandit code (customers only)<input name="pandit_id" maxlength="64" autocomplete="off"></label>
 <label class="field">Full name<input name="name" autocomplete="name" minlength="2" maxlength="80" required></label>
 <label class="field">Email<input name="email" type="email" autocomplete="email" maxlength="150" required></label>
 <label class="field">Mobile number<input name="phone" type="tel" autocomplete="tel" required></label>
