@@ -37,7 +37,8 @@ DEMO = False  # Application startup never seeds demo data.
 SECURE_COOKIE = os.getenv('SECURE_COOKIE', '0') == '1'
 HOLD = 15 * 60
 STOP = threading.Event()
-STAGING = os.getenv('STAGING_MODE', '0') == '1' or os.getenv('DEMO_MODE', '0') == '1'
+PRELAUNCH = os.getenv('PRELAUNCH_MODE', '0') == '1'
+STAGING = PRELAUNCH or os.getenv('STAGING_MODE', '0') == '1' or os.getenv('DEMO_MODE', '0') == '1'
 DATABASE_URL = os.getenv('DATABASE_URL', '').strip()
 if os.getenv('REQUIRE_DATABASE_URL', '0') == '1' and not DATABASE_URL:
     raise RuntimeError('DATABASE_URL is required; refusing ephemeral database.')
@@ -122,10 +123,10 @@ def init_db():
         c.execute('INSERT OR IGNORE INTO payment_settings(id,gateway_key,allow_offline) VALUES(1,?,?)',(env('RAZORPAY_KEY_ID'),0))
         c.execute('INSERT OR IGNORE INTO site_profile(id) VALUES(1)')
         removed = None
-        if STAGING:
+        if STAGING and not PRELAUNCH:
             removed = clear_staging_fixtures(c)
             c.execute('UPDATE payment_settings SET allow_offline=0 WHERE id=1')
-        else:
+        elif not STAGING:
             if one(c,'SELECT id FROM users WHERE demo=1 OR email LIKE ? OR email LIKE ?',('%@example.test','%@vedora.demo')):
                 raise RuntimeError('Production requires a clean database; test accounts are present.')
             if not one(c,'SELECT id FROM users WHERE role="admin"') and len(env('OWNER_SETUP_TOKEN'))<32:
@@ -233,6 +234,7 @@ def release(c,o,status='expired'):
     order_alert(c,o,'expired' if status=='expired' else 'cancelled')
 
 def expire(c):
+    if PRELAUNCH:return
     for o in c.execute('SELECT * FROM orders WHERE status="pending" AND expires<=?',(now(),)).fetchall():release(c,o)
     c.execute('UPDATE payments SET status="expired" WHERE status IN ("creating","pending","review") AND expires<=?',(now(),))
 
@@ -365,18 +367,23 @@ async def lifespan(app):
     init_db()
     if DATABASE_URL:
         install_live(DATABASE_URL)
-        broker.start(DATABASE_URL)
-    STOP.clear(); t=threading.Thread(target=worker,daemon=True);t.start()
+        if not PRELAUNCH:broker.start(DATABASE_URL)
+    t=None
+    if not PRELAUNCH:
+        STOP.clear(); t=threading.Thread(target=worker,daemon=True);t.start()
     try:
         yield
     finally:
-        STOP.set();broker.close();t.join(timeout=12)
+        STOP.set();broker.close()
+        if t:t.join(timeout=12)
 
 app=FastAPI(title='Vedora',lifespan=lifespan)
 @app.middleware('http')
 async def security(req,call_next):
     if STAGING and req.method not in ('GET','HEAD','OPTIONS') and req.url.path!='/api/logout':
-        return JSONResponse({'detail':'This empty preview is read-only. Registration and live transactions require production activation.'},status_code=403,headers={'Cache-Control':'no-store'})
+        return JSONResponse({'detail':'This application is read-only before production activation.' if PRELAUNCH else 'This empty preview is read-only. Registration and live transactions require production activation.'},status_code=403,headers={'Cache-Control':'no-store'})
+    if PRELAUNCH and req.method in ('GET','HEAD') and req.url.path not in ('/healthz','/api/config','/api/release-readiness','/api/owner/setup','/api/me','/api/site','/api/products','/api/pandits','/api/app-version') and req.url.path.startswith('/api/'):
+        return JSONResponse({'detail':'This application is read-only before production activation.'},status_code=503,headers={'Cache-Control':'no-store'})
     if req.method not in ('GET','HEAD','OPTIONS') and req.url.path!='/api/razorpay/webhook':
         origin=req.headers.get('origin')
         # Same-origin browser requests only; command-line clients have no Origin.
@@ -902,8 +909,8 @@ def web_page(filename):
 def health():
     with transaction() as c:
         one(c,'SELECT 1 AS ready')
-        result={'status':'ok','database':'postgresql' if DATABASE_URL else 'sqlite','staging':STAGING}
-        if STAGING:
+        result={'status':'ok','database':'postgresql' if DATABASE_URL else 'sqlite','staging':STAGING,'prelaunch':PRELAUNCH}
+        if STAGING and not PRELAUNCH:
             result['empty_preview']=not any(staging_counts(c).values())
             result['preview_record_counts']=staging_counts(c)
         return result
