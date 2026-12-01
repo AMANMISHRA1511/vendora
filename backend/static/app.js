@@ -72,7 +72,7 @@ if(st.me.role==='customer'){
  h+=pandit?'<p>My Pandit: '+e(pandit.name)+'</p>':'<form data-form="link-pandit">'+f('Code shared by your Pandit','pandit_id','text','','required')+'<button>Link your Pandit</button></form>';
 }
 if(st.me.role==='pandit'){
- h+='<p>Your Pandit code: <code>'+e(st.me.id)+'</code></p><h2>My customers</h2>'+list(await api('/pandit/customers'),u=>'<p>'+e(u.name)+' · '+e(u.email)+'</p>');
+ h+='<p>Your Pandit code: <code>'+e(st.me.pandit_code||st.me.id)+'</code></p><h2>My customers</h2>'+list(await api('/pandit/customers'),u=>'<p>'+e(u.name)+' · '+e(u.email)+'</p>');
 }
 if(st.cfg.accounts_only)return h;
 if(st.me.role==='customer'){const orders=await api('/orders');h+='<h2>Your orders</h2><div class="table">'+list(orders,o=>'<article><div class="row between"><b>'+e(o.kind==='appointment'?'Appointment':'Puja box order')+'</b><span class="tag">'+e(o.status)+'</span></div><p>Ref '+e(o.id.slice(0,8))+' · '+money(o.total)+'</p>'+(o.appointment?'<p>'+e(o.appointment.pandit)+' · '+e(date(o.appointment.start))+'</p>':'')+'<small>'+(st.cfg.staging?'Preview only · no payment collected':e(o.payment_status||'unpaid')+' · Paid '+money(o.paid||0)+' · Balance '+money(o.balance||0))+'</small></article>')+'</div>';}

@@ -42,10 +42,15 @@ with patch.dict(os.environ, {'ENABLE_PUBLIC_REGISTRATION':'1','STAGING_MODE':'0'
             return session,response.json()['user']['id']
 
         a,aid=signup('pandit','provider-a')
-        b,bid=signup('pandit','provider-b')
-        x,xid=signup('customer','customer-x',aid)
+        first=a.get('/api/me').json()['user']['pandit_code']
+        with patch.object(module,'generate_pandit_code',side_effect=[first.replace('-',''),'VD2345ABCD']) as generate:
+            b,bid=signup('pandit','provider-b')
+            assert generate.call_count==2
+        second=b.get('/api/me').json()['user']['pandit_code']
+        assert first!=second
+        x,xid=signup('customer','customer-x',first.lower().replace('-',' '))
         y,yid=signup('customer','customer-y',aid)
-        z,zid=signup('customer','customer-z',bid)
+        z,zid=signup('customer','customer-z',second)
         for session,provider in ((x,aid),(y,aid),(z,bid)):
             assert session.get('/api/me').json()['user']['pandit']['id']==provider
             assert [p['id'] for p in session.get('/api/pandits').json()]==[provider]
