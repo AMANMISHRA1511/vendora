@@ -44,6 +44,14 @@ if os.getenv('REQUIRE_DATABASE_URL', '0') == '1' and not DATABASE_URL:
     raise RuntimeError('DATABASE_URL is required; refusing ephemeral database.')
 
 def env(k): return os.getenv(k, '').strip()
+def prelaunch_owner_onboarding():
+    """Only permit verified owner registration on a locked production database."""
+    return bool(PRELAUNCH and SECURE_COOKIE and DATABASE_URL
+                and env('STAGING_MODE')!='1' and env('DEMO_MODE')!='1'
+                and env('OWNER_ONBOARDING_MODE')=='1'
+                and len(env('OWNER_SETUP_TOKEN'))>=32
+                and kyc_configured(env('OWNER_KYC_RECEIPT_SECRET'),env('OWNER_KYC_AUDIENCE'),env('OWNER_KYC_START_URL')))
+
 def now(): return int(time.time())
 def fail(code, msg): raise HTTPException(code, msg)
 def uid(): return uuid.uuid4().hex
@@ -389,7 +397,8 @@ async def lifespan(app):
 app=FastAPI(title='Vedora',lifespan=lifespan)
 @app.middleware('http')
 async def security(req,call_next):
-    if STAGING and req.method not in ('GET','HEAD','OPTIONS') and req.url.path!='/api/logout':
+    owner_onboarding_write = (req.method=='POST' and req.url.path=='/api/owner/register' and prelaunch_owner_onboarding())
+    if STAGING and req.method not in ('GET','HEAD','OPTIONS') and req.url.path!='/api/logout' and not owner_onboarding_write:
         return JSONResponse({'detail':'This application is read-only before production activation.' if PRELAUNCH else 'This empty preview is read-only. Registration and live transactions require production activation.'},status_code=403,headers={'Cache-Control':'no-store'})
     if PRELAUNCH and req.method in ('GET','HEAD') and req.url.path not in ('/healthz','/api/config','/api/release-readiness','/api/owner/setup','/api/me','/api/site','/api/products','/api/pandits','/api/app-version') and req.url.path.startswith('/api/'):
         return JSONResponse({'detail':'This application is read-only before production activation.'},status_code=503,headers={'Cache-Control':'no-store'})
@@ -442,6 +451,7 @@ def logout(req:Request):
     res=JSONResponse({'ok':True});res.delete_cookie('vedora_session',path='/');return res
 @app.get('/api/pandits')
 def pandits():
+    if PRELAUNCH:return []
     with transaction(True) as c:
         expire(c)
         owner=site_owner(c)
@@ -456,6 +466,7 @@ def slots(id:str):
         return rows(c,'SELECT s.id,s.start,s.end FROM slots s JOIN users u ON u.id=s.pandit_id WHERE s.pandit_id=? AND s.start>? AND s.reserved_by IS NULL AND u.active=1 ORDER BY s.start',(id,now()))
 @app.get('/api/products')
 def products():
+    if PRELAUNCH:return []
     with transaction(True) as c:expire(c);return rows(c,'SELECT * FROM products WHERE active=1 ORDER BY name')
 @app.get('/api/pandit/dashboard')
 def pandit_dashboard(req:Request):
@@ -744,6 +755,7 @@ def retry(req:Request,id:str):
 
 @app.get('/api/site')
 def public_site():
+    if PRELAUNCH:return {'ready':False,'name':'Vedora'}
     with transaction() as c:
         u=site_owner(c)
         if not u:return {'ready':False,'name':'Vedora'}
@@ -761,13 +773,15 @@ def public_photo():
 @app.get('/api/owner/setup')
 def owner_setup():
     with transaction() as c:
-        ready=not STAGING and kyc_configured(env('OWNER_KYC_RECEIPT_SECRET'),env('OWNER_KYC_AUDIENCE'),env('OWNER_KYC_START_URL'))
-        return {'available':not STAGING and not one(c,'SELECT id FROM users WHERE role="admin"') and len(env('OWNER_SETUP_TOKEN'))>=32 and ready,'kyc_ready':ready,'identity_methods':list(ID_METHODS),'verification_url':env('OWNER_KYC_START_URL') if ready else ''}
+        ready=(not STAGING or prelaunch_owner_onboarding()) and kyc_configured(env('OWNER_KYC_RECEIPT_SECRET'),env('OWNER_KYC_AUDIENCE'),env('OWNER_KYC_START_URL'))
+        registered=bool(one(c,'SELECT v.owner_id FROM owner_verification v JOIN users u ON u.id=v.owner_id WHERE u.role="admin" AND u.active=1'))
+        available=bool(ready and len(env('OWNER_SETUP_TOKEN'))>=32 and not one(c,'SELECT id FROM users WHERE role="admin"'))
+        return {'available':available,'kyc_ready':ready,'identity_methods':list(ID_METHODS),'verification_url':env('OWNER_KYC_START_URL') if ready else '', 'owner_identity_recorded':registered,'prelaunch':PRELAUNCH}
 
 @app.post('/api/owner/register')
 def owner_register(data:dict):
     token=env('OWNER_SETUP_TOKEN')
-    if STAGING or len(token)<32 or not hmac.compare_digest(str(data.get('setup_token','')),token):fail(403,'Owner registration requires a private setup invitation.')
+    if (STAGING and not prelaunch_owner_onboarding()) or len(token)<32 or not hmac.compare_digest(str(data.get('setup_token','')),token):fail(403,'Owner registration requires a private setup invitation.')
     if set(data)-{'setup_token','name','email','password','phone','city','specialty','price','verification_receipt'}:
         fail(400,'Use the authorized identity verification process. Do not send document numbers or images.')
     name=field(data,'name',2,80);email=field(data,'email',5,150).lower();pw=field(data,'password',12,128);mobile=phone(data.get('phone'))
@@ -898,8 +912,8 @@ async def live_events(req:Request):
 def release_readiness():
     with transaction() as c:
         owner=site_owner(c)
-        verified=bool(not STAGING and owner and one(c,'SELECT owner_id FROM owner_verification WHERE owner_id=?',(owner['id'],)))
-        return {'verified_owner':verified,'secure_cookies':SECURE_COOKIE,'production_database_confirmed':bool(not STAGING and DATABASE_URL and env('PRODUCTION_DATABASE_CONFIRMED')=='1')}
+        recorded=bool(owner and one(c,'SELECT owner_id FROM owner_verification WHERE owner_id=?',(owner['id'],)))
+        return {'verified_owner':bool(not STAGING and recorded),'owner_identity_recorded':recorded,'secure_cookies':SECURE_COOKIE,'production_database_confirmed':bool(not STAGING and DATABASE_URL and env('PRODUCTION_DATABASE_CONFIRMED')=='1')}
 
 @app.get('/api/app-version')
 def app_version(audience:str='customer'):
@@ -914,6 +928,12 @@ def app_version(audience:str='customer'):
 def web_page(filename):
     body=(ROOT/'static'/filename).read_text(encoding='utf-8').replace('__UI_VERSION__',UI_VERSION)
     return HTMLResponse(body,headers={'Cache-Control':'no-store, max-age=0'})
+
+@app.get('/owner-onboarding')
+def owner_onboarding_page():
+    if not PRELAUNCH or env('STAGING_MODE')=='1' or env('DEMO_MODE')=='1':fail(404,'Not available.')
+    return HTMLResponse((ROOT/'static'/'owner-onboarding.html').read_text(encoding='utf-8'),
+        headers={'Cache-Control':'no-store','X-Robots-Tag':'noindex, nofollow','Content-Security-Policy':"default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"})
 
 @app.get('/healthz')
 def health():

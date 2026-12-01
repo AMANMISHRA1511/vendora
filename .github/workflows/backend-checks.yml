@@ -48,6 +48,7 @@ jobs:
           node --check backend/static/app.js
           node --check backend/static/owner.js
           node --check backend/static/live-client.js
+          node --check backend/static/owner-onboarding.js
       - name: PostgreSQL and role-scoping smoke test
         working-directory: backend
         run: |
@@ -55,4 +56,5 @@ jobs:
           python -m unittest test_owner_kyc
           python test_notifications.py
           PRELAUNCH_MODE=1 python test_prelaunch.py
+          PRELAUNCH_MODE=1 STAGING_MODE=0 SECURE_COOKIE=1 python test_owner_onboarding.py
           python -m unittest test_provider_configuration
