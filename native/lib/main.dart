@@ -66,12 +66,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
    final config=object(await api.call('/config'));
    final nextSite=object(await api.call('/site'));
    final me=object(object(await api.call('/me'))['user']);
-   final nextUser=me['role']==(ownerApp?'admin':'customer')?me:<String,dynamic>{};
+   final nextUser=me['role']==(ownerApp?'pandit':'customer')?me:<String,dynamic>{};
    final ps=records(await api.call('/pandits'));
    final pr=records(await api.call('/products'));
    final session=nextUser['id']!=null;
-   final nextAdmin=ownerApp&&session?object(await api.call('/admin')):<String,dynamic>{};
-   final nextSlots=ownerApp&&session?records(await api.call('/owner/calendar')):<Json>[];
+   final nextAdmin=ownerApp&&session?object(await api.call('/pandit/dashboard')):<String,dynamic>{};
+   final nextSlots=ownerApp&&session?records(nextAdmin['slots']):<Json>[];
    final nextOrders=ownerApp?records(nextAdmin['orders']):session?records(await api.call('/orders')):<Json>[];
    final nextChats=session?records(await api.call('/chats')):<Json>[];
    final inbox=session?object(await api.call('/notifications')):<String,dynamic>{};
@@ -173,7 +173,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
   final duration=await showDialog<int>(context:context,builder:(ctx)=>SimpleDialog(title:const Text('Duration'),children:[for(final n in [15,30,45,60,90,120,180])SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,n),child:Text(n.toString()+' minutes'))]));
   if(duration==null||!mounted)return;
   final start=DateTime(date.year,date.month,date.day,tm.hour,tm.minute).toIso8601String();
-  final ok=await run(()async{await api.call('/owner/slots',body:{'start':start,'duration':duration});notify('Availability saved (IST)');});
+  final ok=await run(()async{await api.call('/pandit/slots',body:{'start':start,'duration':duration});notify('Availability saved (IST)');});
   if(ok)await load();
  }
  Future<void> editProduct([Json? p])async{
@@ -189,10 +189,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
  Future<void> editProfile()async{
   if(!await requireAccount())return;
   try{
-   final p=object(await api.call('/owner/profile'));if(!mounted)return;
+   final p=object(await api.call('/pandit/profile'));if(!mounted)return;
    final d=await form('Business profile',[const FieldSpec('name','Display name'),const FieldSpec('city','Service area'),const FieldSpec('specialty','Ceremonies (separated by commas)'),const FieldSpec('bio','About your services'),const FieldSpec('price','Base appointment fee (rupees)'),const FieldSpec('phone','Contact phone')],initial:{...p,'price':(p['price'] as num)~/100},button:'Save profile');
    if(d==null||!mounted)return;
-   final ok=await run(()async{await api.call('/owner/profile',body:{...d,'public_call':p['public_call']==1||p['public_call']==true});});
+   final ok=await run(()async{await api.call('/pandit/profile',body:{...d,'public_call':p['public_call']==1||p['public_call']==true});});
    if(ok)await load();
   }catch(e){notify(e.toString());}
  }
@@ -288,11 +288,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
    if(!signedIn)const EmptyPanel('Sign in to view your bookings.'),
    if(signedIn&&orders.isEmpty)const EmptyPanel('No bookings yet.'),
    for(final o in orders)orderTile(o,trailing:!ownerApp&&o['balance'] is num&&o['balance']>0&&['confirmed','pending'].contains(o['status'])?TextButton(onPressed:()=>payBalance(o),child:const Text('Pay balance')):null),
-   if(ownerApp)...[const SectionTitle('Availability'),if(slots.isEmpty)const EmptyPanel('No appointment slots have been added.'),for(final s in slots)Card(child:ListTile(title:Text(stamp(s['start'])),subtitle:Text(s['reserved_by']==null?'Available':'Reserved'),trailing:s['reserved_by']==null?IconButton(icon:const Icon(Icons.delete_outline),onPressed:()async{if(!allowLive())return;final ok=await run(()async{await api.call('/owner/slots/'+Uri.encodeComponent(str(s['id'])),method:'DELETE');});if(ok)await load();}):null))]
+   if(ownerApp)...[const SectionTitle('Availability'),if(slots.isEmpty)const EmptyPanel('No appointment slots have been added.'),for(final s in slots)Card(child:ListTile(title:Text(stamp(s['start'])),subtitle:Text(s['reserved_by']==null?'Available':'Reserved'),trailing:s['reserved_by']==null?IconButton(icon:const Icon(Icons.delete_outline),onPressed:()async{if(!allowLive())return;final ok=await run(()async{await api.call('/pandit/slots/'+Uri.encodeComponent(str(s['id'])),method:'DELETE');});if(ok)await load();}):null))]
   ];
   if(tab==2){
    final ps=ownerApp?records(admin['products']):products;
-   return [const SectionTitle('Puja essentials'),if(ownerApp)FilledButton.icon(onPressed:()=>editProduct(),icon:const Icon(Icons.add),label:const Text('Add product')),if(ps.isEmpty)const EmptyPanel('No products have been published.'),for(final p in ps)productTile(p)];
+   return [const SectionTitle('Puja essentials'),if(ownerApp&&user['role']=='admin')FilledButton.icon(onPressed:()=>editProduct(),icon:const Icon(Icons.add),label:const Text('Add product')),if(ps.isEmpty)const EmptyPanel('No products have been published.'),for(final p in ps)productTile(p)];
   }
   if(tab==3)return [
    if(ownerApp)...[const SectionTitle('Customers'),if(customers.isEmpty)const EmptyPanel('No customers yet.'),for(final u in customers)Card(child:ListTile(title:Text(str(u['name'])),subtitle:Text(str(u['email']))))],
@@ -305,7 +305,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
    if(!signedIn)...[FilledButton(onPressed:()=>auth(false),child:const Text('Sign in')),OutlinedButton(onPressed:()=>auth(true),child:Text('Create account'))]
    else...[Card(child:ListTile(leading:const CircleAvatar(child:Icon(Icons.person_outline)),title:Text(str(user['name'])),subtitle:Text(str(user['email'])))),if(ownerApp)...[
     ListTile(leading:const Icon(Icons.edit_outlined),title:const Text('Business profile'),onTap:editProfile),
-    ListTile(leading:const Icon(Icons.account_balance_wallet_outlined),title:const Text('Payment settings'),onTap:paymentSettings),
+    if(user['role']=='admin')ListTile(leading:const Icon(Icons.account_balance_wallet_outlined),title:const Text('Payment settings'),onTap:paymentSettings),
     const SectionTitle('Notification delivery'),
     if(records(admin['notifications']).isEmpty)const EmptyPanel('No notification records.'),
     for(final n in records(admin['notifications']).take(20))ListTile(title:Text(str(n['channel'])),subtitle:Text(str(n['status']))),
@@ -325,7 +325,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
   ];
  }
  @override Widget build(BuildContext context)=>Scaffold(
-  appBar:AppBar(backgroundColor:ownerApp?brown:ivory,foregroundColor:ownerApp?Colors.white:maroon,leading:IconButton(icon:const Icon(Icons.menu),onPressed:()=>go(4)),title:Row(children:[const Icon(Icons.local_florist,color:Color(0xffdc942c),size:31),const SizedBox(width:8),Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text('Vedora',style:TextStyle(color:ownerApp?Colors.white:maroon,fontFamily:'serif',fontWeight:FontWeight.bold,fontSize:24)),Text(ownerApp?'Pandit Ji Admin':ownerName,overflow:TextOverflow.ellipsis,style:TextStyle(color:ownerApp?Colors.white70:brown,fontSize:11))]))]),actions:[IconButton(tooltip:'Notifications',onPressed:openNotifications,icon:Badge(isLabelVisible:unread>0,label:Text(unread.toString()),child:const Icon(Icons.notifications_none))),IconButton(tooltip:'Account',icon:const Icon(Icons.person_outline),onPressed:()=>go(4))]),
+  appBar:AppBar(backgroundColor:ownerApp?brown:ivory,foregroundColor:ownerApp?Colors.white:maroon,leading:IconButton(icon:const Icon(Icons.menu),onPressed:()=>go(4)),title:Row(children:[const Icon(Icons.local_florist,color:Color(0xffdc942c),size:31),const SizedBox(width:8),Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text('Vedora',style:TextStyle(color:ownerApp?Colors.white:maroon,fontFamily:'serif',fontWeight:FontWeight.bold,fontSize:24)),Text(ownerApp?'Pandit Ji':ownerName,overflow:TextOverflow.ellipsis,style:TextStyle(color:ownerApp?Colors.white70:brown,fontSize:11))]))]),actions:[IconButton(tooltip:'Notifications',onPressed:openNotifications,icon:Badge(isLabelVisible:unread>0,label:Text(unread.toString()),child:const Icon(Icons.notifications_none))),IconButton(tooltip:'Account',icon:const Icon(Icons.person_outline),onPressed:()=>go(4))]),
   body:RefreshIndicator(onRefresh:load,child:ListView(physics:const AlwaysScrollableScrollPhysics(),padding:const EdgeInsets.all(12),children:[
    if(!loaded||busy)const LinearProgressIndicator(),
    if(loaded&&preview)const Padding(padding:EdgeInsets.symmetric(vertical:6),child:Text('Read-only preview · Production activation pending',style:TextStyle(fontSize:11,color:maroon))),
