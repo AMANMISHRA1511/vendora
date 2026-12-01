@@ -44,6 +44,11 @@ if os.getenv('REQUIRE_DATABASE_URL', '0') == '1' and not DATABASE_URL:
     raise RuntimeError('DATABASE_URL is required; refusing ephemeral database.')
 
 def env(k): return os.getenv(k, '').strip()
+def accounts_only():
+    return bool(PRELAUNCH and SECURE_COOKIE and DATABASE_URL
+                and env('STAGING_MODE') != '1' and env('DEMO_MODE') != '1'
+                and env('ENABLE_PUBLIC_REGISTRATION') == '1')
+
 def prelaunch_owner_onboarding():
     """Only permit verified owner registration on a locked production database."""
     return bool(PRELAUNCH and SECURE_COOKIE and DATABASE_URL
@@ -402,7 +407,9 @@ app=FastAPI(title='Vedora',lifespan=lifespan)
 @app.middleware('http')
 async def security(req,call_next):
     owner_onboarding_write = (req.method=='POST' and req.url.path=='/api/owner/register' and prelaunch_owner_onboarding())
-    if STAGING and req.method not in ('GET','HEAD','OPTIONS') and req.url.path!='/api/logout' and not owner_onboarding_write:
+    account_write = (accounts_only() and req.method == 'POST'
+                     and req.url.path in ('/api/register','/api/customer/login','/api/login'))
+    if STAGING and not account_write and req.method not in ('GET','HEAD','OPTIONS') and req.url.path!='/api/logout' and not owner_onboarding_write:
         return JSONResponse({'detail':'This application is read-only before production activation.' if PRELAUNCH else 'This empty preview is read-only. Registration and live transactions require production activation.'},status_code=403,headers={'Cache-Control':'no-store'})
     if PRELAUNCH and req.method in ('GET','HEAD') and req.url.path not in ('/healthz','/api/config','/api/release-readiness','/api/owner/setup','/api/me','/api/site','/api/products','/api/pandits','/api/app-version') and req.url.path.startswith('/api/'):
         return JSONResponse({'detail':'This application is read-only before production activation.'},status_code=503,headers={'Cache-Control':'no-store'})
@@ -419,7 +426,7 @@ async def security(req,call_next):
 
 @app.get('/api/config')
 def config():
-    with transaction() as c:return {**payment_config(c),'demo':DEMO,'staging':STAGING,'push_ready':not STAGING and push_configured(),'paid_sms':not STAGING and env('ENABLE_PAID_SMS')=='1','paid_whatsapp':not STAGING and env('ENABLE_PAID_WHATSAPP')=='1','support_phone':'' if STAGING else env('SUPPORT_PHONE'),'support_whatsapp':'' if STAGING else env('SUPPORT_WHATSAPP')}
+    with transaction() as c:return {**payment_config(c),'accounts_only':accounts_only(),'demo':DEMO,'staging':STAGING,'push_ready':not STAGING and push_configured(),'paid_sms':not STAGING and env('ENABLE_PAID_SMS')=='1','paid_whatsapp':not STAGING and env('ENABLE_PAID_WHATSAPP')=='1','support_phone':'' if STAGING else env('SUPPORT_PHONE'),'support_whatsapp':'' if STAGING else env('SUPPORT_WHATSAPP')}
 @app.get('/api/me')
 def get_me(req:Request):
     with transaction() as c:
@@ -427,7 +434,7 @@ def get_me(req:Request):
 @app.post('/api/register')
 def register(data:dict):
     role=data.get('role','customer')
-    if STAGING:fail(403,'Registration is unavailable in the empty preview.')
+    if STAGING and not accounts_only():fail(403,'Registration is unavailable in the empty preview.')
     if role not in ('customer','pandit'):fail(403,'Only customer and Pandit accounts can self-register.')
     name=field(data,'name',2,80);email=field(data,'email',5,150).lower();pw=field(data,'password',8,128);mobile=phone(data.get('phone'))
     if not re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+',email):fail(400,'Enter a valid email.')
@@ -441,7 +448,7 @@ def login(data:dict):
     email=field(data,'email',3,150).lower();pw=field(data,'password',1,128)
     with transaction(True) as c:
         r=one(c,'SELECT * FROM users WHERE email=? AND active=1',(email,))
-        if not r or not password_ok(pw,r['pw']):fail(401,'Incorrect email or password.')
+        if not r or (accounts_only() and r['role']=='admin') or not password_ok(pw,r['pw']):fail(401,'Incorrect email or password.')
         return login_response(c,r)
 @app.post('/api/logout')
 def logout(req:Request):

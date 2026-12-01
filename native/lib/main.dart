@@ -73,7 +73,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
    final nextUser=allowed?me:<String,dynamic>{};
    final ps=records(await api.call('/pandits'));
    final pr=records(await api.call('/products'));
-   final session=nextUser['id']!=null;
+   final session=nextUser['id']!=null && config['accounts_only']!=true;
    final nextAdmin=ownerApp&&session?object(await api.call(adminSession?'/admin':'/pandit/dashboard')):<String,dynamic>{};
    final nextSlots=ownerApp&&session?(adminSession?records(await api.call('/owner/calendar')):records(nextAdmin['slots'])):<Json>[];
    final nextOrders=ownerApp?records(nextAdmin['orders']):session?records(await api.call('/orders')):<Json>[];
@@ -98,7 +98,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
  void go(int n){setState(()=>tab=n);}
  Future<Json?> form(String title,List<FieldSpec> fields,{Json initial=const {},String button='Continue'})=>Navigator.push<Json>(context,MaterialPageRoute(builder:(_)=>FieldsPage(title:title,fields:fields,initial:initial,button:button)));
  Future<void> auth(bool register)async{
-  if(!allowLive())return;
+  if(cfg['accounts_only']!=true && !allowLive())return;
   final d=await form(register?'Create account':'Sign in',[
    if(register)const FieldSpec('name','Full name'),
    const FieldSpec('email','Email',keyboard:TextInputType.emailAddress),
@@ -336,7 +336,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
   appBar:AppBar(backgroundColor:ownerApp?brown:ivory,foregroundColor:ownerApp?Colors.white:maroon,leading:IconButton(icon:const Icon(Icons.menu),onPressed:()=>go(4)),title:Row(children:[const Icon(Icons.local_florist,color:Color(0xffdc942c),size:31),const SizedBox(width:8),Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text('Vedora',style:TextStyle(color:ownerApp?Colors.white:maroon,fontFamily:'serif',fontWeight:FontWeight.bold,fontSize:24)),Text(ownerApp?'Pandit Ji Admin':ownerName,overflow:TextOverflow.ellipsis,style:TextStyle(color:ownerApp?Colors.white70:brown,fontSize:11))]))]),actions:[IconButton(tooltip:'Notifications',onPressed:openNotifications,icon:Badge(isLabelVisible:unread>0,label:Text(unread.toString()),child:const Icon(Icons.notifications_none))),IconButton(tooltip:'Account',icon:const Icon(Icons.person_outline),onPressed:()=>go(4))]),
   body:RefreshIndicator(onRefresh:load,child:ListView(physics:const AlwaysScrollableScrollPhysics(),padding:const EdgeInsets.all(12),children:[
    if(!loaded||busy)const LinearProgressIndicator(),
-   if(loaded&&preview)const Padding(padding:EdgeInsets.symmetric(vertical:6),child:Text('Read-only preview · Production activation pending',style:TextStyle(fontSize:11,color:maroon))),
+   if(loaded&&preview)Padding(padding:const EdgeInsets.symmetric(vertical:6),child:Text(cfg['accounts_only']==true?'Account registration open · Bookings pending':'Read-only preview · Production activation pending',style:const TextStyle(fontSize:11,color:maroon))),
    Text(live?'Live connection active':'Reconnecting · periodic refresh',style:const TextStyle(fontSize:10,color:Color(0xff74665a))),
    if(error.isNotEmpty)EmptyPanel(error,icon:Icons.error_outline),
    ...pages(),
