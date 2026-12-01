@@ -4,7 +4,9 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from pathlib import Path
 from contextlib import contextmanager, asynccontextmanager
-from urllib.parse import quote, urlparse
+from urllib.parse import parse_qsl, quote, urlparse
+from html import escape
+from starlette.concurrency import run_in_threadpool
 import requests
 import base64, io
 from PIL import Image
@@ -408,7 +410,7 @@ app=FastAPI(title='Vedora',lifespan=lifespan)
 async def security(req,call_next):
     owner_onboarding_write = (req.method=='POST' and req.url.path=='/api/owner/register' and prelaunch_owner_onboarding())
     account_write = (accounts_only() and req.method == 'POST'
-                     and req.url.path in ('/api/register','/api/customer/login','/api/login'))
+                     and req.url.path in ('/register','/api/register','/api/customer/login','/api/login'))
     if STAGING and not account_write and req.method not in ('GET','HEAD','OPTIONS') and req.url.path!='/api/logout' and not owner_onboarding_write:
         return JSONResponse({'detail':'This application is read-only before production activation.' if PRELAUNCH else 'This empty preview is read-only. Registration and live transactions require production activation.'},status_code=403,headers={'Cache-Control':'no-store'})
     if PRELAUNCH and req.method in ('GET','HEAD') and req.url.path not in ('/healthz','/api/config','/api/release-readiness','/api/owner/setup','/api/me','/api/site','/api/products','/api/pandits','/api/app-version') and req.url.path.startswith('/api/'):
@@ -443,6 +445,38 @@ def register(data:dict):
         if one(c,'SELECT id FROM users WHERE email=?',(email,)):fail(409,'This email is already registered.')
         add_user(c,id,name,email,mobile,pw,role,notify=int(data.get('notify') is True))
         return login_response(c,one(c,'SELECT * FROM users WHERE id=?',(id,)))
+def registration_page(message='', status=200, complete=False):
+    template=(ROOT/'static'/'register.html').read_text(encoding='utf-8')
+    return HTMLResponse(template.replace('__MESSAGE__',escape(message))
+                        .replace('__FORM_HIDDEN__','hidden' if complete else ''),
+                        status_code=status,headers={'Cache-Control':'no-store'})
+
+@app.get('/register')
+def registration_form():
+    if STAGING and not accounts_only():
+        return registration_page('Registration is closed in this preview.',403,True)
+    return registration_page()
+
+@app.post('/register')
+async def register_from_form(req:Request):
+    if req.headers.get('content-type','').split(';')[0]!='application/x-www-form-urlencoded':
+        return registration_page('Please submit the registration form.',415)
+    body=bytearray()
+    async for chunk in req.stream():
+        if len(body)+len(chunk)>8192:
+            return registration_page('The form is too large.',413)
+        body.extend(chunk)
+    try:
+        fields=dict(parse_qsl(body.decode(),max_num_fields=12))
+        result=await run_in_threadpool(register,fields)
+    except HTTPException as exc:
+        return registration_page(str(exc.detail),exc.status_code)
+    except ValueError:
+        return registration_page('Invalid form data.',400)
+    response=registration_page('Your account is ready. You are signed in.',complete=True)
+    response.headers['set-cookie']=result.headers['set-cookie']
+    return response
+
 @app.post('/api/login')
 def login(data:dict):
     email=field(data,'email',3,150).lower();pw=field(data,'password',1,128)
