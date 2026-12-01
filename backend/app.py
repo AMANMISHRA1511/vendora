@@ -424,12 +424,12 @@ def get_me(req:Request):
 def register(data:dict):
     role=data.get('role','customer')
     if STAGING:fail(403,'Registration is unavailable in the empty preview.')
-    if role!='customer':fail(403,'Only customer accounts can register on this site. Pandit owners use the separate owner application.')
+    if role not in ('customer','pandit'):fail(403,'Only customer and Pandit accounts can self-register.')
     name=field(data,'name',2,80);email=field(data,'email',5,150).lower();pw=field(data,'password',8,128);mobile=phone(data.get('phone'))
     if not re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+',email):fail(400,'Enter a valid email.')
-    city=field(data,'city',2,100) if role=='pandit' else '';specialty=field(data,'specialty',2,160) if role=='pandit' else ''
+    city=field(data,'city',0,100) if role=='pandit' and data.get('city') else '';specialty=field(data,'specialty',0,160) if role=='pandit' and data.get('specialty') else ''
     price=money(data.get('price',0))*100 if role=='pandit' else 0
-    if role=='pandit' and not 100<=price<=10000000:fail(400,'Enter a price between INR 1 and 100,000.')
+    if role=='pandit' and not 0<=price<=10000000:fail(400,'Enter a price between INR 1 and 100,000.')
     id=uid()
     with transaction(True) as c:
         if one(c,'SELECT id FROM users WHERE email=?',(email,)):fail(409,'This email is already registered.')
