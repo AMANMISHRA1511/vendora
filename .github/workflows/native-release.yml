@@ -75,6 +75,7 @@ jobs:
           VEDORA_SIGNING_KEY_ALIAS: ${{ secrets.VEDORA_SIGNING_KEY_ALIAS }}
           VEDORA_SIGNING_CERT_SHA256: ${{ secrets.VEDORA_SIGNING_CERT_SHA256 }}
         run: |
+          python native/tools/validate_signing.py
           python native/tools/configure_signing.py
           cd native
           flutter build apk --release --dart-define=REGISTRATION_BUILD="$REGISTRATION_BUILD" --dart-define=OWNER_APP=${{ matrix.app == 'pandit' }} --dart-define=FIREBASE_CONFIGURED=true --dart-define=API_ORIGIN="$VEDORA_PRODUCTION_ORIGIN"
@@ -84,13 +85,15 @@ jobs:
         run: |
           apk="native/build/app/outputs/flutter-apk/app-release.apk"
           signer="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)"
-          "$signer" verify --verbose --print-certs "$apk" > "$RUNNER_TEMP/vedora-signature.txt"
+          "$signer" verify --verbose --print-certs --print-certs-pem "$apk" > "$RUNNER_TEMP/vedora-signature.txt"
           python - <<'PY'
-          import os,re,pathlib
+          import base64,hashlib,os,re,pathlib
           s=(pathlib.Path(os.environ['RUNNER_TEMP'])/'vedora-signature.txt').read_text()
-          cert=re.search(r'Signer #1 certificate SHA-256 digest:\s*([0-9a-fA-F]+)',s)
+          certificates=re.findall(r'-----BEGIN CERTIFICATE-----(.*?)-----END CERTIFICATE-----',s,re.S)
+          if not certificates:raise SystemExit('APK signer did not output a certificate')
+          digests={hashlib.sha256(base64.b64decode(cert)).hexdigest() for cert in certificates}
           expected=re.sub(r'[^0-9a-fA-F]','',os.environ['EXPECTED_FINGERPRINT']).lower()
-          if not cert or cert.group(1).lower()!=expected:raise SystemExit('Release signing certificate mismatch')
+          if digests!={expected}:raise SystemExit('APK signing certificate differs from the validated release keystore')
           if 'CN=Android Debug' in s:raise SystemExit('Debug signer is forbidden')
           print('Release certificate verified')
           PY
