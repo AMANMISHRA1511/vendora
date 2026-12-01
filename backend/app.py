@@ -121,6 +121,12 @@ def init_db():
     '''); c.close()
     with transaction(True) as c:
         c.execute('INSERT OR IGNORE INTO payment_settings(id,gateway_key,allow_offline) VALUES(1,?,?)',(env('RAZORPAY_KEY_ID'),0))
+        # Existing empty installations must be able to adopt the first merchant
+        # key without a manual database edit. Never rotate an existing key or
+        # attach a new merchant to historical gateway payments automatically.
+        configured_key=env('RAZORPAY_KEY_ID')
+        if not STAGING and valid_gateway_key(configured_key) and not one(c,'SELECT id FROM payments WHERE method="online"'):
+            c.execute('UPDATE payment_settings SET gateway_key=? WHERE id=1 AND gateway_key=?',(configured_key,''))
         c.execute('INSERT OR IGNORE INTO site_profile(id) VALUES(1)')
         removed = None
         if STAGING and not PRELAUNCH:
@@ -158,10 +164,13 @@ def site_owner(c):
     return one(c,'SELECT * FROM users WHERE role="admin" AND active=1 ORDER BY created LIMIT 1')
 
 def settings(c): return dict(one(c,'SELECT * FROM payment_settings WHERE id=1'))
+def valid_gateway_key(key):
+    return bool(re.fullmatch(r'rzp_(test|live)_[A-Za-z0-9]{5,64}',key or ''))
 def online_enabled(cfg=None):
     if STAGING: return False
-    key=(cfg or {}).get('gateway_key',env('RAZORPAY_KEY_ID'))
-    return bool(key and env('RAZORPAY_KEY_SECRET') and env('RAZORPAY_WEBHOOK_SECRET'))
+    configured_key=env('RAZORPAY_KEY_ID')
+    selected=(cfg or {}).get('gateway_key',configured_key)
+    return bool(valid_gateway_key(configured_key) and selected==configured_key and env('RAZORPAY_KEY_SECRET') and env('RAZORPAY_WEBHOOK_SECRET'))
 def payment_config(c):
     cfg=settings(c)
     return {'online':online_enabled(cfg),'key':cfg['gateway_key'] if online_enabled(cfg) else '', 'gateway_test':cfg['gateway_key'].startswith('rzp_test_'), 'manual':bool(cfg['upi_id'] or cfg['qr']), 'upi_id':cfg['upi_id'],'merchant_name':cfg['merchant_name'],'has_qr':bool(cfg['qr']),'advance_percent':cfg['advance_percent'],'offline':bool(cfg['allow_offline'])}
@@ -677,6 +686,7 @@ def save_payment_settings(req:Request,data:dict):
     if not 1<=advance<=99:fail(400,'Advance must be 1 to 99 percent.')
     with transaction(True) as c:
         me(req,c,('admin',));expire(c);old=settings(c);qr=old['qr']
+        if key and key!=env('RAZORPAY_KEY_ID'):fail(400,'The Razorpay Key ID must match the server merchant configuration.')
         if key!=old['gateway_key'] and one(c,'SELECT id FROM payments WHERE method="online" AND status IN ("creating","pending")'):fail(409,'Wait for pending gateway payments before changing the key.')
         if data.get('remove_qr') is True:qr=''
         if data.get('qr'):

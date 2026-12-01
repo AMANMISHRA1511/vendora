@@ -55,3 +55,4 @@ jobs:
           python -m unittest test_owner_kyc
           python test_notifications.py
           PRELAUNCH_MODE=1 python test_prelaunch.py
+          python -m unittest test_provider_configuration

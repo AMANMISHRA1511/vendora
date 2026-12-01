@@ -10,13 +10,23 @@ from google.oauth2.service_account import Credentials
 from google.auth.transport.requests import AuthorizedSession
 
 def configured():
-    return bool(os.getenv('FIREBASE_PROJECT_ID','').strip() and os.getenv('FIREBASE_SERVICE_ACCOUNT_JSON','').strip())
+    project=os.getenv('FIREBASE_PROJECT_ID','').strip()
+    raw=os.getenv('FIREBASE_SERVICE_ACCOUNT_JSON','').strip()
+    if not raw or not re.fullmatch(r'[a-z][a-z0-9-]{3,62}',project):return False
+    try:
+        info=json.loads(raw)
+        if not isinstance(info,dict) or info.get('type')!='service_account' or info.get('project_id')!=project:return False
+        credentials(raw)
+        return True
+    except (ValueError,TypeError,KeyError,AttributeError):
+        return False
 
 @lru_cache(maxsize=1)
 def credentials(raw):
     return Credentials.from_service_account_info(json.loads(raw),scopes=['https://www.googleapis.com/auth/firebase.messaging'])
 
 def send(token,alert_id):
+    if not configured():raise RuntimeError('Firebase server credentials are missing or invalid')
     project=os.environ['FIREBASE_PROJECT_ID'].strip()
     if not re.fullmatch(r'[a-z][a-z0-9-]{3,62}',project):raise ValueError('Invalid Firebase project ID')
     cred=credentials(os.environ['FIREBASE_SERVICE_ACCOUNT_JSON'])
