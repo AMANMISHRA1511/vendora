@@ -148,6 +148,7 @@ def me(req,c,roles=None,optional=False):
 
 def login_response(c,r):
     token=secrets.token_urlsafe(32)
+    c.execute('DELETE FROM push_devices WHERE session_hash IN (SELECT token FROM sessions WHERE expires<=?)',(now(),))
     c.execute('DELETE FROM sessions WHERE expires<=?',(now(),))
     c.execute('INSERT INTO sessions VALUES(?,?,?)',(hashlib.sha256(token.encode()).hexdigest(),r['id'],now()+7*86400))
     res=JSONResponse({'user':public_user(r)}); res.set_cookie('vedora_session',token,max_age=7*86400,httponly=True,secure=SECURE_COOKIE,samesite='strict',path='/'); return res
@@ -418,7 +419,10 @@ def login(data:dict):
         return login_response(c,r)
 @app.post('/api/logout')
 def logout(req:Request):
-    with transaction(True) as c:c.execute('DELETE FROM sessions WHERE token=?',(hashlib.sha256(req.cookies.get('vedora_session','').encode()).hexdigest(),))
+    with transaction(True) as c:
+        session_hash=hashlib.sha256(req.cookies.get('vedora_session','').encode()).hexdigest()
+        c.execute('DELETE FROM push_devices WHERE session_hash=?',(session_hash,))
+        c.execute('DELETE FROM sessions WHERE token=?',(session_hash,))
     res=JSONResponse({'ok':True});res.delete_cookie('vedora_session',path='/');return res
 @app.get('/api/pandits')
 def pandits():
@@ -630,8 +634,13 @@ def push_register(req:Request,data:dict):
     session_hash=hashlib.sha256(req.cookies.get('vedora_session','').encode()).hexdigest()
     with transaction(True) as c:
         u=me(req,c,('admin','customer'))
-        c.execute('DELETE FROM push_devices WHERE token=? OR session_hash=?',(token,session_hash))
-        c.execute('INSERT INTO push_devices(id,user_id,session_hash,token,updated) VALUES(?,?,?,?,?)',(uid(),u['id'],session_hash,token,now()))
+        if data.get('account_id')!=u['id']:fail(409,'Account has changed. Register this device again.')
+        existing=one(c,'SELECT id,user_id,session_hash FROM push_devices WHERE token=?',(token,))
+        if existing and existing['user_id']==u['id'] and existing['session_hash']==session_hash:
+            c.execute('UPDATE push_devices SET updated=? WHERE id=?',(now(),existing['id']))
+        else:
+            c.execute('DELETE FROM push_devices WHERE token=? OR session_hash=?',(token,session_hash))
+            c.execute('INSERT INTO push_devices(id,user_id,session_hash,token,updated) VALUES(?,?,?,?,?)',(uid(),u['id'],session_hash,token,now()))
         return {'ok':True}
 
 @app.post('/api/push/unregister')

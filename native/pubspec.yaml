@@ -1,7 +1,7 @@
 name: vedora_native
 description: Native Vedora customer and Pandit applications
 publish_to: none
-version: 0.3.0+3
+version: 0.4.0+4
 environment:
   sdk: '>=3.4.0 <4.0.0'
 dependencies:
@@ -12,6 +12,8 @@ dependencies:
   url_launcher: ^6.3.1
   razorpay_flutter: ^1.4.7
   image_picker: ^1.2.4
+  firebase_core: ^4.2.1
+  firebase_messaging: ^16.0.4
 dev_dependencies:
   flutter_test:
     sdk: flutter

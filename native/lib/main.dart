@@ -6,6 +6,7 @@ import 'design.dart';
 import 'forms.dart';
 import 'checkout.dart';
 import 'notifications.dart';
+import 'push.dart';
 
 final api=Api();
 void main()=>runApp(MaterialApp(debugShowCheckedModeBanner:false,title:ownerApp?'Vedora Pandit':'Vedora Customer',theme:vedoraTheme(),home:const Home()));
@@ -23,6 +24,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
  Json site={},cfg={},user={},admin={};
  List<Json> pandits=[],products=[],orders=[],slots=[],chats=[];
  late final LiveFeed feed;
+ late final PushController push;
+ bool pushOpenPending=false;
  Timer? fallback,debounce;
  bool get signedIn=>user['id']!=null;
  bool get preview=>!loaded||previewConfig(cfg);
@@ -33,6 +36,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
   super.initState();
   WidgetsBinding.instance.addObserver(this);
   feed=LiveFeed(api,requestRefresh,(v){if(mounted&&!disposed)setState(()=>live=v);});
+  push=PushController(api,refresh:requestRefresh,opened:(){if(mounted&&!disposed){pushOpenPending=true;requestRefresh();}},report:(message){if(mounted&&!disposed)notify(message);});
+  push.initialize().then((_) {if(mounted&&!disposed)requestRefresh();});
   load();
   feed.start();
   fallback=Timer.periodic(const Duration(seconds:12),(_){if(!live)requestRefresh();});
@@ -41,7 +46,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
   if(state==AppLifecycleState.resumed){feed.start();requestRefresh();}
   else if(state==AppLifecycleState.paused||state==AppLifecycleState.detached){feed.stop();}
  }
- @override void dispose(){disposed=true;WidgetsBinding.instance.removeObserver(this);debounce?.cancel();fallback?.cancel();feed.stop();super.dispose();}
+ @override void dispose(){disposed=true;WidgetsBinding.instance.removeObserver(this);debounce?.cancel();fallback?.cancel();feed.stop();push.dispose();super.dispose();}
  void requestRefresh(){
   if(disposed)return;
   queued=true;debounce?.cancel();
@@ -74,6 +79,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
    final newAlert=inboxUser==str(nextUser['id'])&&nextUnread>unread;
    if(mounted)setState((){alerts=nextAlerts;unread=nextUnread;inboxUser=str(nextUser['id']);cfg=config;site=nextSite;user=nextUser;pandits=ps;products=pr;admin=nextAdmin;slots=nextSlots;orders=nextOrders;chats=nextChats;loaded=true;error='';});
    if(newAlert&&mounted&&nextAlerts.isNotEmpty)notify(str(nextAlerts.first['title'],'New notification'));
+   if(mounted&&!disposed){
+    await push.restore(config,str(nextUser['id']));
+    if(mounted)setState((){});
+    if(pushOpenPending&&nextUser['id']!=null&&mounted){pushOpenPending=false;WidgetsBinding.instance.addPostFrameCallback((_){if(mounted&&!disposed&&signedIn)openNotifications();});}
+   }
   },quiet:quiet);
  }
  bool allowLive(){
@@ -114,7 +124,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
   if(mounted)await load();
  }
  Future<void> logout()async{
-  await run(()async{await api.logout();if(mounted)setState((){user={};admin={};orders=[];slots=[];chats=[];alerts=[];unread=0;inboxUser='';});});
+  await run(()async{await push.logout();await api.logout();if(mounted)setState((){user={};admin={};orders=[];slots=[];chats=[];alerts=[];unread=0;inboxUser='';});});
   if(mounted){feed.start();await load();}
  }
  List<String> serviceNames(){
@@ -222,7 +232,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
   try{
    final v=object(await api.call('/app-version?audience='+(ownerApp?'pandit':'customer')));
    final u=Uri.tryParse(str(v['store_url']));
-   if(v['native_version_code'] is num&&v['native_version_code']>3&&u!=null&&u.scheme=='https'&&(u.host=='uptodown.com'||u.host.endsWith('.uptodown.com')||u.host=='play.google.com')){await launchUrl(u,mode:LaunchMode.externalApplication);}
+   if(v['native_version_code'] is num&&v['native_version_code']>4&&u!=null&&u.scheme=='https'&&(u.host=='uptodown.com'||u.host.endsWith('.uptodown.com')||u.host=='play.google.com')){await launchUrl(u,mode:LaunchMode.externalApplication);}
    else{notify('No newer published native version is configured.');}
   }catch(e){notify('Could not check for updates.');}
  }
@@ -293,6 +303,16 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
     if(records(admin['notifications']).isEmpty)const EmptyPanel('No notification records.'),
     for(final n in records(admin['notifications']).take(20))ListTile(title:Text(str(n['channel'])),subtitle:Text(str(n['status']))),
    ],OutlinedButton(onPressed:logout,child:const Text('Sign out'))],
+   if(signedIn)ListTile(
+    leading:const Icon(Icons.notifications_active_outlined),
+    title:const Text('Background push notifications'),
+    subtitle:Text(!canEnablePush(cfg,str(user['id']),push.initialized)?'Firebase setup pending · live inbox still works':push.enabled?'Enabled on this device':'Enable free booking, payment and chat alerts'),
+    trailing:Switch(value:push.enabled,onChanged:busy||!canEnablePush(cfg,str(user['id']),push.initialized)?null:(value)async{
+     if(value){final ok=await push.enable(cfg,str(user['id']));if(mounted)notify(ok?'Push notifications enabled':'Push registration or permission unavailable');}
+     else{await push.disable();if(mounted)notify('Background push disabled');}
+     if(mounted)setState((){});
+    }),
+   ),
    ListTile(leading:const Icon(Icons.system_update_alt),title:const Text('Check app updates'),onTap:checkUpdate),
    ExpansionTile(title:const Text('Photography credits'),children:[FutureBuilder<String>(future:DefaultAssetBundle.of(context).loadString('assets/photos/CREDITS.txt'),builder:(ctx,s)=>Padding(padding:const EdgeInsets.all(14),child:SelectableText(s.data??'Loading credits…')))]),
   ];

@@ -1,0 +1,97 @@
+import 'dart:async';
+import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_messaging/firebase_messaging.dart';
+import 'api.dart';
+
+const firebaseConfigured=bool.fromEnvironment('FIREBASE_CONFIGURED');
+bool canEnablePush(Json cfg,String account,bool initialized)=>initialized&&account.isNotEmpty&&cfg['push_ready']==true&&!previewConfig(cfg);
+
+@pragma('vm:entry-point')
+Future<void> vedoraBackgroundMessage(RemoteMessage message) async {
+ // Notification payload is displayed by Android. Never fetch private data or
+ // create a second notification in the background isolate.
+ if(firebaseConfigured&&Firebase.apps.isEmpty){await Firebase.initializeApp();}
+}
+
+class PushController {
+ final Api api;
+ final void Function() refresh;
+ final void Function() opened;
+ final void Function(String) report;
+ bool initialized=false,enabled=false,disposed=false,working=false;
+ String account='',registeredToken='';
+ StreamSubscription<RemoteMessage>? foreground,openedSubscription;
+ StreamSubscription<String>? tokenSubscription;
+ final preferenceKey='push_enabled_account';
+ PushController(this.api,{required this.refresh,required this.opened,required this.report});
+ Future<void> initialize()async{
+  if(!firebaseConfigured||disposed||initialized)return;
+  try{
+   await Firebase.initializeApp();
+   if(disposed)return;
+   FirebaseMessaging.onBackgroundMessage(vedoraBackgroundMessage);
+   initialized=true;
+   foreground=FirebaseMessaging.onMessage.listen((_) {if(!disposed&&enabled)refresh();});
+   openedSubscription=FirebaseMessaging.onMessageOpenedApp.listen((_) {if(!disposed){refresh();opened();}});
+   tokenSubscription=FirebaseMessaging.instance.onTokenRefresh.listen((token) async {
+    if(!disposed&&enabled&&account.isNotEmpty){try{await register(token,account);}catch(_){if(!disposed)report('Push registration needs attention.');}}
+   });
+   if(await FirebaseMessaging.instance.getInitialMessage()!=null&&!disposed){refresh();opened();}
+  }catch(_){initialized=false;if(!disposed)report('Firebase is unavailable. Live inbox remains available.');}
+ }
+ Future<void> register(String token,String expectedAccount)async{
+  if(disposed||!enabled||account!=expectedAccount||expectedAccount.isEmpty||token.isEmpty)return;
+  if(registeredToken==token)return;
+  await api.call('/push/register',body:{'token':token,'account_id':expectedAccount});
+  if(!disposed&&enabled&&account==expectedAccount)registeredToken=token;
+ }
+ Future<void> restore(Json cfg,String nextAccount)async{
+  if(disposed||working)return;
+  if(account!=nextAccount){account=nextAccount;registeredToken='';enabled=false;}
+  if(!canEnablePush(cfg,account,initialized))return;
+  if(enabled&&registeredToken.isNotEmpty)return;
+  working=true;
+  try{
+   final target=account;
+   if(await api.storage.read(key:preferenceKey)!=target||target.isEmpty||disposed||account!=target)return;
+   final f=FirebaseMessaging.instance;
+   final permission=await f.getNotificationSettings();
+   if(permission.authorizationStatus!=AuthorizationStatus.authorized&&permission.authorizationStatus!=AuthorizationStatus.provisional){await disable();return;}
+   enabled=true;
+   await f.setAutoInitEnabled(true);
+   final token=await f.getToken();
+   if(token!=null)await register(token,target);
+  }catch(_){if(!disposed)report('Push registration unavailable. Live inbox remains available.');}
+  finally{working=false;}
+ }
+ Future<bool> enable(Json cfg,String nextAccount)async{
+  if(working||disposed||!canEnablePush(cfg,nextAccount,initialized))return false;
+  working=true;
+  try{
+   account=nextAccount;
+   final f=FirebaseMessaging.instance;
+   final permission=await f.requestPermission(alert:true,badge:true,sound:true);
+   if(permission.authorizationStatus!=AuthorizationStatus.authorized&&permission.authorizationStatus!=AuthorizationStatus.provisional)return false;
+   if(disposed||account!=nextAccount)return false;
+   enabled=true;
+   await f.setAutoInitEnabled(true);
+   final token=await f.getToken();
+   if(token==null||token.isEmpty)throw StateError('No device token');
+   await register(token,nextAccount);
+   if(disposed||registeredToken!=token)throw StateError('Device registration incomplete');
+   await api.storage.write(key:preferenceKey,value:nextAccount);
+   return true;
+  }catch(_){enabled=false;registeredToken='';await api.storage.delete(key:preferenceKey);return false;}
+  finally{working=false;}
+ }
+ Future<void> disable()async{
+  enabled=false;registeredToken='';
+  try{await api.storage.delete(key:preferenceKey);}catch(_){}
+  if(!initialized)return;
+  try{await api.call('/push/unregister',body:{});}catch(_){}
+  try{await FirebaseMessaging.instance.setAutoInitEnabled(false);}catch(_){}
+  try{await FirebaseMessaging.instance.deleteToken();}catch(_){}
+ }
+ Future<void> logout()async{await disable();account='';}
+ void dispose(){disposed=true;foreground?.cancel();openedSubscription?.cancel();tokenSubscription?.cancel();}
+}

@@ -16,6 +16,8 @@ jobs:
         app: [customer, pandit]
     env:
       APP: ${{ matrix.app }}
+      FIREBASE_CUSTOMER_CONFIG: ${{ secrets.FIREBASE_CUSTOMER_GOOGLE_SERVICES_JSON }}
+      FIREBASE_PANDIT_CONFIG: ${{ secrets.FIREBASE_PANDIT_GOOGLE_SERVICES_JSON }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -34,11 +36,16 @@ jobs:
           p=pathlib.Path('native/android/app/src/main/AndroidManifest.xml')
           s=p.read_text().replace('<application','<uses-permission android:name="android.permission.INTERNET"/>\n    <application android:allowBackup="false"',1)
           s=s.replace('android:label="'+os.environ['APP']+'"','android:label="Vedora '+os.environ['APP'].title()+' Preview"')
+          s=s.replace('<uses-permission android:name="android.permission.INTERNET"/>','<uses-permission android:name="android.permission.INTERNET"/>\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>',1)
+          s=s.replace('<activity','<meta-data android:name="firebase_messaging_auto_init_enabled" android:value="false"/>\n        <meta-data android:name="firebase_analytics_collection_enabled" android:value="false"/>\n        <activity',1)
           p.write_text(s)
           for p in pathlib.Path('native/android/app').glob('build.gradle*'):
               s=p.read_text().replace('minSdk = flutter.minSdkVersion','minSdk = 24').replace('minSdkVersion flutter.minSdkVersion','minSdkVersion 24')
               p.write_text(s)
           PY
+      - name: Configure optional Firebase client
+        run: |
+          python native/tools/configure_firebase.py
       - name: Check Android package namespaces
         run: |
           grep -R 'com.vedora.nativeapp' native/android/app/build.gradle* native/android/app/src/main/kotlin
@@ -50,7 +57,7 @@ jobs:
           flutter test
       - name: Build debug preview
         working-directory: native
-        run: flutter build apk --debug --dart-define=OWNER_APP=${{ matrix.app == 'pandit' }}
+        run: flutter build apk --debug --dart-define=OWNER_APP=${{ matrix.app == 'pandit' }} --dart-define=FIREBASE_CONFIGURED="$FIREBASE_CONFIGURED"
       - name: Verify APK signature and integrity
         run: |
           apk="native/build/app/outputs/flutter-apk/app-debug.apk"
