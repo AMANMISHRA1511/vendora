@@ -15,7 +15,9 @@ from urllib.parse import urlparse
 METHODS = ('aadhaar_offline', 'passport', 'driving_licence', 'voter_id')
 FIELDS = frozenset(('aud','name','email','pan_verified','identity_verified','identity_method','consent_at','verified_at','expires','nonce'))
 
-def configured(secret, audience, start_url):
+def configured(secret, audience, start_url, offline=False):
+    if offline:
+        return len(secret.encode()) >= 32 and bool(audience)
     try:
         u = urlparse(start_url)
         return len(secret.encode()) >= 32 and bool(audience) and u.scheme == 'https' and bool(u.hostname) and not u.username and not u.password and not u.fragment

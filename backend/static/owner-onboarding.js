@@ -11,9 +11,14 @@ async function init(){
     const config=await request('/api/owner/setup');
     if(config.owner_identity_recorded){status.textContent='Owner identity has been recorded. Public booking and payments remain disabled.';return;}
     if(!config.prelaunch||!config.available||!config.kyc_ready){status.textContent='Owner setup is locked until the authorized verifier and private invitation are configured.';return;}
+    if(config.offline_review){
+      document.getElementById('verifier').hidden=true;
+      document.getElementById('offline-instructions').hidden=false;
+    }else{
     const verifier=new URL(config.verification_url);
     if(verifier.protocol!=='https:'||verifier.username||verifier.password||verifier.hash)throw Error('Invalid verification URL.');
     document.getElementById('verifier').href=verifier.href;
+    }
     setup.hidden=false;status.textContent='Private verification is available. Complete the authorized checks first.';
   }catch(e){status.textContent='Setup unavailable. Please contact the owner.';}
 }

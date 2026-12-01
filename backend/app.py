@@ -50,7 +50,7 @@ def prelaunch_owner_onboarding():
                 and env('STAGING_MODE')!='1' and env('DEMO_MODE')!='1'
                 and env('OWNER_ONBOARDING_MODE')=='1'
                 and len(env('OWNER_SETUP_TOKEN'))>=32
-                and kyc_configured(env('OWNER_KYC_RECEIPT_SECRET'),env('OWNER_KYC_AUDIENCE'),env('OWNER_KYC_START_URL')))
+                and kyc_configured(env('OWNER_KYC_RECEIPT_SECRET'),env('OWNER_KYC_AUDIENCE'),env('OWNER_KYC_START_URL'),offline=env('OWNER_KYC_MODE')=='offline'))
 
 def now(): return int(time.time())
 def fail(code, msg): raise HTTPException(code, msg)
@@ -773,10 +773,10 @@ def public_photo():
 @app.get('/api/owner/setup')
 def owner_setup():
     with transaction() as c:
-        ready=(not STAGING or prelaunch_owner_onboarding()) and kyc_configured(env('OWNER_KYC_RECEIPT_SECRET'),env('OWNER_KYC_AUDIENCE'),env('OWNER_KYC_START_URL'))
+        ready=(not STAGING or prelaunch_owner_onboarding()) and kyc_configured(env('OWNER_KYC_RECEIPT_SECRET'),env('OWNER_KYC_AUDIENCE'),env('OWNER_KYC_START_URL'),offline=env('OWNER_KYC_MODE')=='offline')
         registered=bool(one(c,'SELECT v.owner_id FROM owner_verification v JOIN users u ON u.id=v.owner_id WHERE u.role="admin" AND u.active=1'))
         available=bool(ready and len(env('OWNER_SETUP_TOKEN'))>=32 and not one(c,'SELECT id FROM users WHERE role="admin"'))
-        return {'available':available,'kyc_ready':ready,'identity_methods':list(ID_METHODS),'verification_url':env('OWNER_KYC_START_URL') if ready else '', 'owner_identity_recorded':registered,'prelaunch':PRELAUNCH}
+        return {'available':available,'kyc_ready':ready,'offline_review':env('OWNER_KYC_MODE')=='offline','identity_methods':list(ID_METHODS),'verification_url':env('OWNER_KYC_START_URL') if ready else '', 'owner_identity_recorded':registered,'prelaunch':PRELAUNCH}
 
 @app.post('/api/owner/register')
 def owner_register(data:dict):
@@ -785,7 +785,7 @@ def owner_register(data:dict):
     if set(data)-{'setup_token','name','email','password','phone','city','specialty','price','verification_receipt'}:
         fail(400,'Use the authorized identity verification process. Do not send document numbers or images.')
     name=field(data,'name',2,80);email=field(data,'email',5,150).lower();pw=field(data,'password',12,128);mobile=phone(data.get('phone'))
-    if not kyc_configured(env('OWNER_KYC_RECEIPT_SECRET'),env('OWNER_KYC_AUDIENCE'),env('OWNER_KYC_START_URL')):
+    if not kyc_configured(env('OWNER_KYC_RECEIPT_SECRET'),env('OWNER_KYC_AUDIENCE'),env('OWNER_KYC_START_URL'),offline=env('OWNER_KYC_MODE')=='offline'):
         fail(503,'Identity verification service is not configured.')
     try:
         proof=verify_receipt(data.get('verification_receipt'),secret=env('OWNER_KYC_RECEIPT_SECRET'),audience=env('OWNER_KYC_AUDIENCE'),name=name,email=email)
