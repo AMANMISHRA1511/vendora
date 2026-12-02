@@ -67,7 +67,19 @@ class _CheckoutPageState extends State<CheckoutPage>{
  Razorpay? gateway;
  List<String> get modes=>paymentModes(widget.config).where((m)=>widget.existingOrder==null||m!='offline').toList();
  String methodLabel(String m)=>m=='online'?'Razorpay · UPI, card, net banking':m=='manual'?'Direct UPI · bank verification':'Pay later / on service';
- @override void initState(){super.initState();if(modes.isNotEmpty)mode=modes.first;}
+ @override void initState(){
+  super.initState();if(modes.isNotEmpty)mode=modes.first;
+  if(widget.existingOrder!=null){resultId=widget.existingOrder!;busy=true;restorePayment();}
+ }
+ Future<void> restorePayment()async{
+  try{
+   await refreshOrder();
+   if(!mounted)return;
+   final active=records(details['payments']).where((p)=>['pending','creating','review'].contains(p['status']));
+   setState((){attempted=active.isNotEmpty;if(attempted&&active.first['method']=='manual'&&active.first['status']=='pending')manual=active.first;});
+  }catch(_){if(mounted)setState((){attempted=true;error='Could not load your payment. Reopen the order to retry.';});}
+  finally{if(mounted)setState(()=>busy=false);}
+ }
  @override void dispose(){gateway?.clear();super.dispose();}
  Future<void> refreshOrder()async{
   if(resultId.isEmpty)return;

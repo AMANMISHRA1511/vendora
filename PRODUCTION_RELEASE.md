@@ -29,3 +29,16 @@ On a private Linux terminal belonging to the repository owner, run `bash native/
 The default pre-launch lock still rejects all business writes. Once an authorized verifier is configured, the operator can explicitly enable `OWNER_ONBOARDING_MODE=1` while retaining `PRELAUNCH_MODE=1`, `STAGING_MODE=0`, `DEMO_MODE=0`, HTTPS secure cookies and the production PostgreSQL database. Configure a private setup invitation and the real provider's verification settings first. Visit `/owner-onboarding` for the one-time private setup form. The only new allowed business write is single-owner registration with the valid signed PAN/identity receipt and invitation. No customers, appointments, payments, messages, notifications or public owner data are enabled. The readiness endpoint exposes `owner_identity_recorded` separately from `verified_owner`; production release still fails while pre-launch is active. Never use CI receipts in a deployed environment. Disable the onboarding flag after the verified owner has registered. This administrative page is not a customer web storefront.
 
 Direct UPI is an alternative to Razorpay. The release check accepts a configured UPI ID or QR, but real bank receipt verification and controlled transaction testing are still required. Never approve a reference alone. The prelaunch lock remains mandatory until authorized activation.
+
+
+## Multi-Pandit deployment
+
+Set VEDORA_MULTI_PANDIT=1 for the shared Vedora platform. Customer and Pandit accounts register normally. The privileged global-owner signup route is closed. The release workflow checks connected PostgreSQL live events, merchant-scoped checkout, secure cookies, durable storage and Firebase delivery configuration. No global KYC receipt is required. Each Pandit explicitly configures their own UPI/QR or pay-later terms. Earlier single-owner instructions above apply only to the separate single-owner deployment mode.
+
+## Vedora 0.6.0 store submission draft
+
+**Vedora Customer** · Lifestyle. Register with your Pandit’s invitation code to view their puja services, available times and products. Review fees, enter the ceremony address, track orders and message your Pandit. Payment methods depend on the linked merchant. Direct UPI references await bank verification.
+
+**Vedora Pandit** · Business. Manage your own customer list, service area, ceremonies, appointment fee, slots, product photos, stock, UPI details and payment reviews. Share your invitation code from account settings. Notifications require device permission and an available delivery service.
+
+Version 0.6.0 adds merchant-specific checkout, stock and slot protection, availability editing, eligible booking cancellation and payment status in order history. Privacy policy: https://vedora-production.onrender.com/static/privacy.html. The release workflow is manual and checks live readiness before signing. Use screenshots from a tested production build, confirm both package IDs against existing store drafts and record the editorial submission status separately for each listing.

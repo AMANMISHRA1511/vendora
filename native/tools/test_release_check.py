@@ -22,4 +22,11 @@ class ReleaseChecks(unittest.TestCase):
         self.assertEqual(missing(health,config,site,setup,readiness),[])
         config.update(has_qr=False)
         self.assertEqual(missing(health,config,site,setup,readiness),['Configured payment method'])
+    def test_multi_pandit_requires_scoping_and_events_without_global_owner(self):
+        health={'status':'ok','database':'postgresql','staging':False}
+        cfg={'staging':False,'demo':False,'gateway_test':False,'push_ready':True,'paid_sms':False,'paid_whatsapp':False}
+        readiness={'multi_pandit':True,'secure_cookies':True,'production_database_confirmed':True,'public_admin_registration':False,'merchant_scoped_checkout':True,'live_connected':True}
+        self.assertEqual(missing(health,cfg,{}, {'available':False},readiness),[])
+        self.assertIn('Administrator signup closed',missing(health,cfg,{}, {'available':True},readiness))
+        self.assertIn('PostgreSQL live events',missing(health,cfg,{}, {'available':False},{**readiness,'live_connected':False}))
 if __name__=='__main__':unittest.main()

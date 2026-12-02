@@ -1,14 +1,15 @@
 name: Vedora production release candidates
 on:
   workflow_dispatch:
-  push:
+  workflow_run:
+    workflows: ["Vedora native Android checks and APKs"]
     branches: [main]
-    paths: ['native/pubspec.yaml']
+    types: [completed]
 permissions:
   contents: read
 jobs:
   release:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_sha == github.sha && github.event.workflow_run.event == 'push'))
     environment: production
     runs-on: ubuntu-latest
     timeout-minutes: 35
@@ -19,7 +20,7 @@ jobs:
     env:
       APP: ${{ matrix.app }}
       USE_VEDORA_FIREBASE_CLIENT: '1'
-      REGISTRATION_BUILD: ${{ github.event_name == 'push' }}
+      REGISTRATION_BUILD: 'false'
       VEDORA_PRODUCTION_ORIGIN: ${{ vars.VEDORA_PRODUCTION_ORIGIN || 'https://vedora-production.onrender.com' }}
     steps:
       - uses: actions/checkout@v4
@@ -27,11 +28,7 @@ jobs:
           persist-credentials: false
       - name: Verify production API readiness
         run: |
-          if [ "$REGISTRATION_BUILD" = true ]; then
-            python native/tools/registration_release_check.py
-          else
-            python native/tools/release_check.py
-          fi
+          python native/tools/release_check.py
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -43,6 +40,9 @@ jobs:
         run: |
           flutter create --no-pub --platforms=android --org com.vedora.nativeapp --project-name "$APP" "$RUNNER_TEMP/vedora-shell"
           cp -R "$RUNNER_TEMP/vedora-shell/android" native/android
+          mkdir -p native/android/app/src/main/res/drawable
+          cp android/app/src/main/res/drawable/vedora_icon.xml native/android/app/src/main/res/drawable/
+          sed -i 's|@mipmap/ic_launcher|@drawable/vedora_icon|g' native/android/app/src/main/AndroidManifest.xml
           python - <<'PY'
           import pathlib, os
           p=pathlib.Path('native/android/app/src/main/AndroidManifest.xml')
@@ -111,8 +111,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  publish-registration:
-    if: github.event_name == 'push'
+  publish-production:
     needs: release
     runs-on: ubuntu-latest
     permissions:
@@ -123,11 +122,11 @@ jobs:
           pattern: vedora-*-release-candidate
           merge-multiple: true
           path: dist
-      - name: Publish signed registration APKs
+      - name: Publish signed production APKs
         working-directory: dist
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           sha256sum -c Vedora-customer-release.apk.sha256
           sha256sum -c Vedora-pandit-release.apk.sha256
-          gh release create "registration-${GITHUB_SHA:0:12}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "Vedora account registration" --notes "Signed Customer and Pandit apps for registration and sign-in on the Vedora backend. Booking and payment activation is pending." *.apk *.sha256
+          gh release create "production-${GITHUB_SHA:0:12}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Vedora Customer and Pandit" --notes "Signed production APKs with merchant-scoped booking and payments." *.apk *.sha256

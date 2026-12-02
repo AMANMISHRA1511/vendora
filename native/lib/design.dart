@@ -71,5 +71,5 @@ class ShopBanner extends StatelessWidget{
 }
 Widget orderTile(Json row,{VoidCallback? onTap,Widget? trailing}){
  final appointment=object(row['appointment']);
- return Card(color:Colors.white,elevation:0,child:ListTile(leading:const CircleAvatar(backgroundColor:Color(0xffffecd3),foregroundColor:maroon,child:Icon(Icons.event_note_outlined)),title:Text(str(row['customer'],str(row['kind'],'Booking')),style:const TextStyle(fontWeight:FontWeight.w600)),subtitle:Text(stamp(row['start']??appointment['start']??row['created'])+'\n'+money(row['total'])+' · '+str(row['status'])),trailing:trailing,onTap:onTap));
+ return Card(color:Colors.white,elevation:0,child:ListTile(leading:const CircleAvatar(backgroundColor:Color(0xffffecd3),foregroundColor:maroon,child:Icon(Icons.event_note_outlined)),title:Text(str(row['customer'],str(row['kind'],'Booking')),style:const TextStyle(fontWeight:FontWeight.w600)),subtitle:Text(stamp(row['start']??appointment['start']??row['created'])+'\n'+money(row['total'])+' · '+str(row['status'])+(row['payment_status']==null?'':' · '+str(row['payment_status']).replaceAll('_',' '))),trailing:trailing,onTap:onTap));
 }
