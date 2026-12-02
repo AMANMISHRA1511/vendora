@@ -40,7 +40,8 @@ class PushController {
    tokenSubscription=FirebaseMessaging.instance.onTokenRefresh.listen((token) async {
     if(!disposed&&enabled&&account.isNotEmpty){try{await register(token,account);}catch(_){if(!disposed)report('Push registration needs attention.');}}
    });
-   if(await FirebaseMessaging.instance.getInitialMessage()!=null&&!disposed){refresh();opened();}
+   final launch=await local.getNotificationAppLaunchDetails();
+   if((await FirebaseMessaging.instance.getInitialMessage()!=null||launch?.didNotificationLaunchApp==true)&&!disposed){refresh();opened();}
   }catch(_){initialized=false;if(!disposed)report('Firebase is unavailable. Live inbox remains available.');}
  }
  Future<void> register(String token,String expectedAccount)async{
@@ -53,14 +54,15 @@ class PushController {
   if(disposed||working)return;
   if(account!=nextAccount){account=nextAccount;registeredToken='';enabled=false;}
   if(!canEnablePush(cfg,account,initialized))return;
-  if(enabled&&registeredToken.isNotEmpty)return;
+  
   working=true;
   try{
    final target=account;
    if(await api.storage.read(key:preferenceKey)!=target||target.isEmpty||disposed||account!=target)return;
    final f=FirebaseMessaging.instance;
    final permission=await f.getNotificationSettings();
-   if(permission.authorizationStatus!=AuthorizationStatus.authorized&&permission.authorizationStatus!=AuthorizationStatus.provisional){await disable();return;}
+   if(permission.authorizationStatus!=AuthorizationStatus.authorized&&permission.authorizationStatus!=AuthorizationStatus.provisional){enabled=false;registeredToken='';return;}
+   if(enabled&&registeredToken.isNotEmpty)return;
    enabled=true;
    await f.setAutoInitEnabled(true);
    final token=await f.getToken();
