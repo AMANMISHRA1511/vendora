@@ -225,16 +225,29 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
   if(result==true&&mounted)await load();
  }
  Future<void> addSlot([Json? existing])async{
-  if(!await requireAccount())return;
-  final now=DateTime.now();
-  final date=await showDatePicker(context:context,initialDate:now,firstDate:DateTime(now.year,now.month,now.day),lastDate:now.add(const Duration(days:365)));
-  if(date==null||!mounted)return;
-  final tm=await showTimePicker(context:context,initialTime:const TimeOfDay(hour:9,minute:0));
-  if(tm==null||!mounted)return;
-  final duration=await showDialog<int>(context:context,builder:(ctx)=>SimpleDialog(title:const Text('Duration'),children:[for(final n in [15,30,45,60,90,120,180])SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,n),child:Text(n.toString()+' minutes'))]));
-  if(duration==null||!mounted)return;
-  final start=DateTime(date.year,date.month,date.day,tm.hour,tm.minute).toIso8601String();
-  final ok=await run(()async{await api.call(calendarPath+'/slots'+(existing==null?'':'/'+str(existing['id'])),method:existing==null?'POST':'PUT',body:{'start':start,'duration':duration});notify('Availability saved (IST)');});
+  if(!await requireAccount()||!mounted)return;
+  final now=DateTime.now().toUtc().add(const Duration(hours:5,minutes:30));
+  final today=DateTime(now.year,now.month,now.day);
+  final prior=existing?['start'];
+  final old=prior is num?DateTime.fromMillisecondsSinceEpoch(prior.toInt()*1000,isUtc:true).add(const Duration(hours:5,minutes:30)):null;
+  final next=now.add(const Duration(hours:1));
+  var date=old!=null&&old.isAfter(now)?DateTime(old.year,old.month,old.day):DateTime(next.year,next.month,next.day);
+  var tm=old!=null&&old.isAfter(now)?TimeOfDay(hour:old.hour,minute:old.minute):TimeOfDay(hour:next.hour,minute:0);
+  var duration=60;
+  final oldEnd=existing?['end'];
+  if(prior is num&&oldEnd is num&&[15,30,45,60,90,120,180].contains((oldEnd-prior)~/60))duration=(oldEnd-prior)~/60;
+  final data=await showModalBottomSheet<Json>(context:context,isScrollControlled:true,useSafeArea:true,builder:(ctx)=>StatefulBuilder(builder:(ctx,update)=>Padding(padding:const EdgeInsets.all(20),child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+   Text(existing==null?'Quick availability':'Edit availability',style:Theme.of(ctx).textTheme.titleLarge),
+   const Text('Choose date, time and duration (IST).'),
+   Wrap(spacing:8,children:[ChoiceChip(label:const Text('Today'),selected:date==today,onSelected:(_)=>update(()=>date=today)),ChoiceChip(label:const Text('Tomorrow'),selected:date==today.add(const Duration(days:1)),onSelected:(_)=>update(()=>date=today.add(const Duration(days:1))))]),
+   ListTile(contentPadding:EdgeInsets.zero,leading:const Icon(Icons.calendar_today),title:Text(MaterialLocalizations.of(ctx).formatMediumDate(date)),trailing:const Icon(Icons.edit),onTap:()async{final d=await showDatePicker(context:ctx,initialDate:date,firstDate:today,lastDate:today.add(const Duration(days:365)));if(d!=null&&ctx.mounted)update(()=>date=d);}),
+   ListTile(contentPadding:EdgeInsets.zero,leading:const Icon(Icons.schedule),title:Text(tm.format(ctx)),trailing:const Icon(Icons.edit),onTap:()async{final t=await showTimePicker(context:ctx,initialTime:tm);if(t!=null&&ctx.mounted)update(()=>tm=t);}),
+   Wrap(spacing:8,children:[for(final n in [15,30,45,60,90,120,180])ChoiceChip(label:Text('$n min'),selected:duration==n,onSelected:(_)=>update(()=>duration=n))]),
+   const SizedBox(height:16),
+   FilledButton(onPressed:(){final start=DateTime(date.year,date.month,date.day,tm.hour,tm.minute);final current=DateTime.now().toUtc().add(const Duration(hours:5,minutes:30));if(!start.isAfter(DateTime(current.year,current.month,current.day,current.hour,current.minute))){ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Choose a future time.')));return;}Navigator.pop(ctx,{'start':start.toIso8601String(),'duration':duration});},child:const Text('Save availability')),
+  ]))))));
+  if(data==null||!mounted)return;
+  final ok=await run(()async{await api.call(calendarPath+'/slots'+(existing==null?'':'/'+str(existing['id'])),method:existing==null?'POST':'PUT',body:data);notify('Availability saved (IST)');});
   if(ok)await load();
  }
  Future<void> editProduct([Json? p])async{
