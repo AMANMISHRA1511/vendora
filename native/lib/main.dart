@@ -238,7 +238,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
    ListTile(title:const Text('Opening time (IST)'),subtitle:Text(label(opening)),onTap:()async{final t=await showTimePicker(context:ctx,initialTime:TimeOfDay(hour:opening~/60,minute:opening%60));if(t!=null&&ctx.mounted)update(()=>opening=t.hour*60+t.minute);}),
    ListTile(title:const Text('Closing time (IST)'),subtitle:Text(label(closing)),onTap:()async{final t=await showTimePicker(context:ctx,initialTime:TimeOfDay(hour:(closing~/60)%24,minute:closing%60));if(t!=null&&ctx.mounted)update(()=>closing=t.hour*60+t.minute==0?1440:t.hour*60+t.minute);}),
    FilledButton(onPressed:days.isEmpty||closing<=opening?null:()=>Navigator.pop(ctx,{'days':days.toList(),'opening':opening,'closing':closing}),child:const Text('Save regular availability')),
-  ]))))));
+  ])))));
   if(data==null||!mounted)return;
   if(await run(()async{await api.call('/pandit/availability',method:'PUT',body:data);notify('Regular availability saved');}))await load();
  }
@@ -263,7 +263,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
    Wrap(spacing:8,children:[for(final n in [15,30,45,60,90,120,180])ChoiceChip(label:Text('$n min'),selected:duration==n,onSelected:(_)=>update(()=>duration=n))]),
    const SizedBox(height:16),
    FilledButton(onPressed:(){final start=DateTime(date.year,date.month,date.day,tm.hour,tm.minute);final current=DateTime.now().toUtc().add(const Duration(hours:5,minutes:30));if(!start.isAfter(DateTime(current.year,current.month,current.day,current.hour,current.minute))){ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Choose a future time.')));return;}Navigator.pop(ctx,{'start':start.toIso8601String(),'duration':duration});},child:const Text('Save availability')),
-  ]))))));
+  ])))));
   if(data==null||!mounted)return;
   final ok=await run(()async{await api.call(calendarPath+'/slots'+(existing==null?'':'/'+str(existing['id'])),method:existing==null?'POST':'PUT',body:data);notify('Availability saved (IST)');});
   if(ok)await load();
