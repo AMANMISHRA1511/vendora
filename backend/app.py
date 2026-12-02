@@ -135,6 +135,12 @@ def init_db():
     CREATE INDEX IF NOT EXISTS slots_search ON slots(pandit_id,start,reserved_by);
     CREATE INDEX IF NOT EXISTS orders_expiry ON orders(status,expires);
     CREATE INDEX IF NOT EXISTS outbox_ready ON outbox(status,next_attempt);
+    CREATE TABLE IF NOT EXISTS provider_payments(provider_id TEXT PRIMARY KEY REFERENCES users(id),upi_id TEXT NOT NULL,merchant_name TEXT NOT NULL,qr TEXT NOT NULL,advance_percent INTEGER NOT NULL,allow_offline INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS product_images(product_id TEXT PRIMARY KEY REFERENCES products(id) ON DELETE CASCADE,image TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS product_providers(product_id TEXT PRIMARY KEY REFERENCES products(id) ON DELETE CASCADE,provider_id TEXT NOT NULL REFERENCES users(id));
+    CREATE INDEX IF NOT EXISTS provider_products ON product_providers(provider_id,product_id);
+    CREATE TABLE IF NOT EXISTS order_providers(order_id TEXT PRIMARY KEY REFERENCES orders(id) ON DELETE CASCADE,provider_id TEXT NOT NULL REFERENCES users(id));
+    CREATE INDEX IF NOT EXISTS provider_orders ON order_providers(provider_id,order_id);
     CREATE INDEX IF NOT EXISTS messages_chat ON messages(chat_id,created);
     '''); c.close()
     with transaction(True) as c:
@@ -202,6 +208,30 @@ def site_owner(c):
     return one(c,'SELECT * FROM users WHERE role="admin" AND active=1 ORDER BY created LIMIT 1')
 
 def settings(c): return dict(one(c,'SELECT * FROM payment_settings WHERE id=1'))
+def merchant_settings(c,provider):
+    if provider is None or provider['role']=='admin':return settings(c)
+    saved=one(c,'SELECT * FROM provider_payments WHERE provider_id=?',(provider['id'],))
+    if saved:return {**dict(saved),'gateway_key':''}
+    return {'upi_id':'','merchant_name':provider['name'],'qr':'','advance_percent':30,'allow_offline':0,'gateway_key':''}
+
+def session_provider(c,user):
+    if not user or user['role']!='customer':return user
+    return one(c,'SELECT p.* FROM users p JOIN customer_pandits l ON p.id=l.pandit_id WHERE l.customer_id=? AND p.active=1',(user['id'],))
+
+def order_provider(c,id):
+    # A missing mapping identifies an order created by the original single merchant.
+    return one(c,'SELECT u.* FROM users u JOIN order_providers p ON p.provider_id=u.id WHERE p.order_id=?',(id,))
+
+def merchant_products(c,provider,active=True):
+    if provider and provider['role']=='pandit':
+        predicate='l.provider_id=?'
+        args=(provider['id'],)
+    else:
+        predicate='l.product_id IS NULL'
+        args=()
+    if active:predicate+=' AND p.active=1'
+    return rows(c,'SELECT p.*,i.image FROM products p LEFT JOIN product_images i ON i.product_id=p.id LEFT JOIN product_providers l ON l.product_id=p.id WHERE '+predicate+' ORDER BY p.name',args)
+
 def valid_gateway_key(key):
     return bool(re.fullmatch(r'rzp_(test|live)_[A-Za-z0-9]{5,64}',key or ''))
 def online_enabled(cfg=None):
@@ -209,8 +239,8 @@ def online_enabled(cfg=None):
     configured_key=env('RAZORPAY_KEY_ID')
     selected=(cfg or {}).get('gateway_key',configured_key)
     return bool(valid_gateway_key(configured_key) and selected==configured_key and env('RAZORPAY_KEY_SECRET') and env('RAZORPAY_WEBHOOK_SECRET'))
-def payment_config(c):
-    cfg=settings(c)
+def payment_config(c,provider=None):
+    cfg=merchant_settings(c,provider)
     return {'online':online_enabled(cfg),'key':cfg['gateway_key'] if online_enabled(cfg) else '', 'gateway_test':cfg['gateway_key'].startswith('rzp_test_'), 'manual':bool(cfg['upi_id'] or cfg['qr']), 'upi_id':cfg['upi_id'],'merchant_name':cfg['merchant_name'],'has_qr':bool(cfg['qr']),'advance_percent':cfg['advance_percent'],'offline':bool(cfg['allow_offline'])}
 def paid_total(c,id):return one(c,'SELECT coalesce(sum(amount),0) n FROM payments WHERE order_id=? AND status="paid"',(id,))['n']
 def payment_detail(p):
@@ -223,6 +253,11 @@ def order_detail(c,o):
     if o['slot_id']:
         st=one(c,'SELECT s.start,s.end,u.name AS pandit,u.id AS pandit_id FROM slots s JOIN users u ON u.id=s.pandit_id WHERE s.id=?',(o['slot_id'],))
         d['appointment']=dict(st) if st else None
+    d['can_cancel']=can_cancel(c,o)
+    if not paid and d['payments']:
+        state=d['payments'][0]['status']
+        if state in ('pending','review','creating'):d['payment_status']='pending'
+        elif state in ('rejected','failed','expired'):d['payment_status']='failed'
     d['items']=rows(c,'SELECT product_id,name,price,qty FROM items WHERE order_id=?',(o['id'],))
     return d
 
@@ -252,7 +287,7 @@ def order_alert(c,o,event,detail=''):
     }[event]
     key='order:'+o['id']+':'+event+(':'+detail if detail else '')
     app_alert(c,o['user_id'],key,'order',title,body,o['id'])
-    owner=site_owner(c)
+    owner=order_provider(c,o['id']) or site_owner(c)
     if owner and owner['id']!=o['user_id']:
         app_alert(c,owner['id'],key,'order',title,body,o['id'])
     if o['slot_id']:
@@ -433,7 +468,7 @@ app=FastAPI(title='Vedora',lifespan=lifespan)
 async def security(req,call_next):
     owner_onboarding_write = (req.method=='POST' and req.url.path=='/api/owner/register' and prelaunch_owner_onboarding())
     account_write = (accounts_only() and req.method == 'POST'
-                     and req.url.path in ('/register','/api/register','/api/customer/pandit','/api/customer/login','/api/login'))
+                     and req.url.path in ('/register','/api/register','/api/customer/pandit','/api/customer/login','/api/pandit/login','/api/login'))
     if STAGING and not account_write and req.method not in ('GET','HEAD','OPTIONS') and req.url.path!='/api/logout' and not owner_onboarding_write:
         return JSONResponse({'detail':'This application is read-only before production activation.' if PRELAUNCH else 'This empty preview is read-only. Registration and live transactions require production activation.'},status_code=403,headers={'Cache-Control':'no-store'})
     if PRELAUNCH and req.method in ('GET','HEAD') and not (accounts_only() and req.url.path=='/api/pandit/customers') and req.url.path not in ('/healthz','/api/config','/api/release-readiness','/api/owner/setup','/api/me','/api/site','/api/products','/api/pandits','/api/app-version') and req.url.path.startswith('/api/'):
@@ -450,8 +485,8 @@ async def security(req,call_next):
     return res
 
 @app.get('/api/config')
-def config():
-    with transaction() as c:return {**payment_config(c),'accounts_only':accounts_only(),'demo':DEMO,'staging':STAGING,'push_ready':not STAGING and push_configured(),'paid_sms':not STAGING and env('ENABLE_PAID_SMS')=='1','paid_whatsapp':not STAGING and env('ENABLE_PAID_WHATSAPP')=='1','support_phone':'' if STAGING else env('SUPPORT_PHONE'),'support_whatsapp':'' if STAGING else env('SUPPORT_WHATSAPP')}
+def config(req:Request):
+    with transaction() as c:return {**payment_config(c,session_provider(c,me(req,c,optional=True))),'accounts_only':accounts_only(),'demo':DEMO,'staging':STAGING,'push_ready':not STAGING and push_configured(),'paid_sms':not STAGING and env('ENABLE_PAID_SMS')=='1','paid_whatsapp':not STAGING and env('ENABLE_PAID_WHATSAPP')=='1','support_phone':'' if STAGING else env('SUPPORT_PHONE'),'support_whatsapp':'' if STAGING else env('SUPPORT_WHATSAPP')}
 def linked_pandit(c,customer_id):
     return one(c,'SELECT p.id,p.name,p.city,p.specialty,p.bio,p.price,p.active,CASE WHEN p.public_call=1 THEN p.phone ELSE NULL END AS phone FROM customer_pandits link JOIN users p ON p.id=link.pandit_id WHERE link.customer_id=?',(customer_id,))
 
@@ -466,6 +501,7 @@ def link_pandit(c,customer_id,code):
     if not one(c,'SELECT id FROM users WHERE id=? AND role IN ("admin","pandit") AND active=1',(code,)):
         fail(400,'Enter the code shared by your Pandit.')
     c.execute('INSERT INTO customer_pandits(customer_id,pandit_id) VALUES(?,?)',(customer_id,code))
+    if not STAGING:app_alert(c,code,'link:'+customer_id,'customer','New customer','A customer linked their account to you.',customer_id)
 
 @app.post('/api/customer/pandit')
 def choose_pandit(req:Request,data:dict):
@@ -479,6 +515,13 @@ def my_customers(req:Request):
     with transaction() as c:
         provider=me(req,c,('pandit','admin'))
         return rows(c,'SELECT u.id,u.name,u.email,u.role FROM customer_pandits link JOIN users u ON u.id=link.customer_id WHERE link.pandit_id=? AND u.active=1 ORDER BY u.name,u.id',(provider['id'],))
+
+@app.post('/api/customer/profile')
+def customer_profile(req:Request,data:dict):
+    with transaction(True) as c:
+        user=me(req,c,('customer',))
+        c.execute('UPDATE users SET name=?,phone=? WHERE id=?',(field(data,'name',2,80),phone(data.get('phone')),user['id']))
+        return {'ok':True}
 
 @app.get('/api/me')
 def get_me(req:Request):
@@ -535,6 +578,13 @@ async def register_from_form(req:Request):
     response.headers['set-cookie']=result.headers['set-cookie']
     return response
 
+@app.post('/api/pandit/login')
+def pandit_login(data:dict):
+    with transaction(True) as c:
+        r=one(c,'SELECT * FROM users WHERE email=? AND role IN ("pandit","admin") AND active=1',(field(data,'email',3,150).lower(),))
+        if not r or (accounts_only() and r['role']=='admin') or not password_ok(field(data,'password',1,128),r['pw']):fail(401,'Incorrect Pandit email or password.')
+        return login_response(c,r)
+
 @app.post('/api/login')
 def login(data:dict):
     email=field(data,'email',3,150).lower();pw=field(data,'password',1,128)
@@ -572,26 +622,41 @@ def slots(id:str,req:Request):
         expire(c)
         return rows(c,'SELECT s.id,s.start,s.end FROM slots s JOIN users u ON u.id=s.pandit_id WHERE s.pandit_id=? AND s.start>? AND s.reserved_by IS NULL AND u.active=1 AND u.role IN ("pandit","admin") AND u.price>0 ORDER BY s.start',(id,now()))
 @app.get('/api/products')
-def products():
+def products(req:Request):
     if PRELAUNCH:return []
-    with transaction(True) as c:expire(c);return rows(c,'SELECT * FROM products WHERE active=1 ORDER BY name')
+    with transaction(True) as c:
+        expire(c);user=me(req,c,optional=True);provider=session_provider(c,user)
+        if user and not provider:return []
+        return merchant_products(c,provider)
 @app.get('/api/pandit/dashboard')
 def pandit_dashboard(req:Request):
     with transaction(True) as c:
-        u=me(req,c,('pandit',));expire(c)
+        u=me(req,c,('pandit','admin'));expire(c)
         ss=rows(c,'SELECT s.*,o.status,u.id AS user_id,u.name AS customer,u.phone AS customer_phone FROM slots s LEFT JOIN orders o ON o.id=s.reserved_by LEFT JOIN customer_pandits link ON link.customer_id=o.user_id AND link.pandit_id=s.pandit_id LEFT JOIN users u ON u.id=link.customer_id WHERE s.pandit_id=? AND s.end>? ORDER BY s.start',(u['id'],now()-86400*7))
         for s in ss:
             if s['status']!='confirmed':s['customer']=None;s['customer_phone']=None
-        bookings=rows(c,'SELECT o.* FROM orders o JOIN slots s ON s.id=o.slot_id JOIN customer_pandits link ON link.customer_id=o.user_id AND link.pandit_id=s.pandit_id WHERE s.pandit_id=? ORDER BY o.created DESC LIMIT 200',(u['id'],))
+        # Legacy appointment histories keep their original provider; legacy payments stay with the original merchant.
+        bookings=rows(c,'SELECT o.* FROM orders o LEFT JOIN order_providers m ON m.order_id=o.id LEFT JOIN slots s ON s.id=o.slot_id WHERE m.provider_id=? OR (m.order_id IS NULL AND s.pandit_id=?) ORDER BY o.created DESC LIMIT 200',(u['id'],u['id']))
+        metrics=one(c,'SELECT COUNT(CASE WHEN o.kind="appointment" AND o.status="confirmed" THEN 1 END) AS bookings,COALESCE(SUM((SELECT COALESCE(SUM(amount),0) FROM payments WHERE order_id=o.id AND status="paid")),0) AS paid FROM orders o JOIN order_providers m ON m.order_id=o.id WHERE m.provider_id=?',(u['id'],))
+        reviews=rows(c,'SELECT p.id,p.amount,p.reference,p.status,u.name AS customer FROM payments p JOIN order_providers m ON m.order_id=p.order_id JOIN orders o ON o.id=m.order_id JOIN users u ON u.id=o.user_id WHERE m.provider_id=? AND p.method="manual" AND p.reference IS NOT NULL ORDER BY p.created DESC',(u['id'],))
         orders=[order_detail(c,o) for o in bookings]
         for order in orders:
             order['start']=(order.get('appointment') or {}).get('start')
             order.pop('payments')
             if order['status']!='confirmed':
                 order.pop('address')
-        return {'slots':ss,'orders':orders,'profile':{k:u[k] for k in ('name','city','specialty','bio','price','public_call')}}
+        return {'products':merchant_products(c,u,False),'metrics':dict(metrics),'manual_payments':reviews,'slots':ss,'orders':orders,'profile':{k:u[k] for k in ('name','city','specialty','bio','price','public_call')}}
 @app.post('/api/pandit/slots')
+@app.post('/api/owner/slots')
 def add_slot(req:Request,data:dict):
+    return save_slot(req,data,None)
+
+@app.put('/api/pandit/slots/{id}')
+@app.put('/api/owner/slots/{id}')
+def edit_slot(req:Request,id:str,data:dict):
+    return save_slot(req,data,id)
+
+def save_slot(req,data,id):
     try:
         dt=datetime.fromisoformat(field(data,'start',16,40));dt=dt.replace(tzinfo=IST) if dt.tzinfo is None else dt
         start=int(dt.timestamp());duration=money(data.get('duration',60))
@@ -599,8 +664,12 @@ def add_slot(req:Request,data:dict):
     end=start+duration*60
     if start<=now() or start>now()+366*86400 or duration not in (15,30,45,60,90,120,180):fail(400,'Choose a future date and supported duration.')
     with transaction(True) as c:
-        u=me(req,c,('pandit',));expire(c)
-        if one(c,'SELECT id FROM slots WHERE pandit_id=? AND start<? AND end>?',(u['id'],end,start)):fail(409,'This time overlaps an existing slot.')
+        u=owner_account(req,c) if req.url.path.startswith('/api/owner/') else me(req,c,('pandit',));expire(c)
+        if one(c,'SELECT id FROM slots WHERE pandit_id=? AND start<? AND end>? AND id<>?',(u['id'],end,start,id or '')):fail(409,'This time overlaps an existing slot.')
+        if id:
+            updated=c.execute('UPDATE slots SET start=?,end=? WHERE id=? AND pandit_id=? AND reserved_by IS NULL AND NOT EXISTS(SELECT 1 FROM orders WHERE slot_id=slots.id)',(start,end,id,u['id']))
+            if not updated.rowcount:fail(409,'This slot cannot be edited.')
+            return {'ok':True}
         c.execute('INSERT INTO slots VALUES(?,?,?,?,NULL)',(uid(),u['id'],start,end));return {'ok':True}
 @app.delete('/api/pandit/slots/{id}')
 def delete_slot(req:Request,id:str):
@@ -617,7 +686,9 @@ def create_order(req:Request,data:dict):
     if kind not in ('appointment','product') or mode not in ('offline','online','manual'):fail(400,'Invalid order type.')
     id=uid();created=now();hold_until=created+HOLD
     with transaction(True) as c:
-        u=me(req,c,('customer',));expire(c);cfg=settings(c);slot_id=None;total=0;items=[];address=''
+        u=me(req,c,('customer',));expire(c);merchant=session_provider(c,u)
+        if not merchant:fail(409,'Link an active Pandit before ordering.')
+        cfg=merchant_settings(c,merchant);slot_id=None;total=0;items=[];address=''
         if mode=='offline' and not cfg['allow_offline']:fail(400,'Pay later is not enabled.')
         if kind=='appointment':
             slot_id=field(data,'slot_id',1,64)
@@ -643,11 +714,14 @@ def create_order(req:Request,data:dict):
                 if q<1 or quantities[p]>100:fail(400,'Invalid quantity.')
             for pid,q in quantities.items():
                 p=one(c,'SELECT * FROM products WHERE id=? AND active=1',(pid,))
+                owner=one(c,'SELECT provider_id FROM product_providers WHERE product_id=?',(pid,))
+                if (owner and owner['provider_id']!=merchant['id']) or (not owner and merchant['role']!='admin'):fail(404,'Product unavailable from your Pandit.')
                 if not p or p['stock']<q:fail(409,'A puja box is out of stock. Update your cart.')
                 c.execute('UPDATE products SET stock=stock-? WHERE id=?',(q,pid));total+=p['price']*q;items.append((id,pid,p['name'],p['price'],q))
         if data.get('expected_total') is not None and money(data['expected_total'])!=total:fail(409,'The price has changed. Review the latest amount before paying.')
         if total<100:fail(400,'Invalid order amount.')
         c.execute('INSERT INTO orders(id,user_id,kind,slot_id,status,mode,total,expires,created,phone,notify,address) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',(id,u['id'],kind,slot_id,'pending',mode,total,hold_until,created,u['phone'],int(data.get('notify',bool(u['notify'])) is True),address))
+        c.execute('INSERT INTO order_providers VALUES(?,?)',(id,merchant['id']))
         c.executemany('INSERT INTO items VALUES(?,?,?,?,?)',items)
         o=one(c,'SELECT * FROM orders WHERE id=?',(id,))
         if mode=='offline':confirm(c,o);return {'id':id,'status':'confirmed'}
@@ -665,12 +739,32 @@ def get_order(req:Request,id:str):
         u=me(req,c,('customer',));expire(c);o=one(c,'SELECT * FROM orders WHERE id=? AND user_id=?',(id,u['id']))
         if not o:fail(404,'Order not found.')
         return order_detail(c,o)
+@app.post('/api/orders/{id}/cancel')
+def cancel_booking(req:Request,id:str):
+    with transaction(True) as c:
+        user=me(req,c,('customer',));expire(c)
+        order=one(c,'SELECT * FROM orders WHERE id=? AND user_id=? AND kind="appointment"',(id,user['id']))
+        if not order:fail(404,'Booking not found.')
+        if order['status']=='cancelled':return {'ok':True}
+        if not can_cancel(c,order):fail(409,'Cancellation is unavailable for this booking.')
+        c.execute('UPDATE slots SET reserved_by=NULL WHERE id=? AND reserved_by=?',(order['slot_id'],id))
+        c.execute('UPDATE orders SET status="cancelled" WHERE id=?',(id,))
+        order_alert(c,order,'cancelled');enqueue(c,one(c,'SELECT * FROM orders WHERE id=?',(id,)),'cancelled')
+        return {'ok':True}
+
+def can_cancel(c,order):
+    if order['kind']!='appointment' or order['status'] not in ('pending','confirmed') or order['mode']!='offline':return False
+    if one(c,'SELECT id FROM payments WHERE order_id=?',(order['id'],)):return False
+    slot=one(c,'SELECT start FROM slots WHERE id=? AND reserved_by=?',(order['slot_id'],order['id']))
+    hours=max(0,int(env('CANCELLATION_NOTICE_HOURS') or '24'))
+    return bool(slot and slot['start']>now()+hours*3600)
+
 @app.post('/api/orders/{id}/pay')
 def pay_order(req:Request,id:str,data:dict):
     with transaction(True) as c:
         u=me(req,c,('customer',));expire(c);o=one(c,'SELECT * FROM orders WHERE id=? AND user_id=?',(id,u['id']))
         if not o:fail(404,'Order not found.')
-        cfg=settings(c);pay=start_payment(c,o,data.get('mode'),'full',cfg);customer={'name':u['name'],'email':u['email'],'contact':u['phone']}
+        cfg=merchant_settings(c,order_provider(c,id));pay=start_payment(c,o,data.get('mode'),'full',cfg);customer={'name':u['name'],'email':u['email'],'contact':u['phone']}
     return payment_response(pay,cfg,customer)
 @app.post('/api/orders/{id}/manual/{pid}')
 def manual_submit(req:Request,id:str,pid:str,data:dict):
@@ -803,7 +897,7 @@ def admin(req:Request):
 @app.get('/api/admin/payment-settings')
 def admin_payment_settings(req:Request):
     with transaction() as c:
-        me(req,c,('admin',));return {**settings(c),'gateway_secrets_configured':bool(env('RAZORPAY_KEY_SECRET') and env('RAZORPAY_WEBHOOK_SECRET'))}
+        provider=me(req,c,('pandit','admin'));return {**merchant_settings(c,provider),'gateway_secrets_configured':bool(env('RAZORPAY_KEY_SECRET') and env('RAZORPAY_WEBHOOK_SECRET'))}
 @app.post('/api/admin/payment-settings')
 def save_payment_settings(req:Request,data:dict):
     if STAGING: fail(403,'Real payment configuration is disabled in staging.')
@@ -812,7 +906,8 @@ def save_payment_settings(req:Request,data:dict):
     if upi and not re.fullmatch(r'[A-Za-z0-9._-]{2,100}@[A-Za-z0-9._-]{2,50}',upi):fail(400,'Enter a valid UPI ID.')
     if not 1<=advance<=99:fail(400,'Advance must be 1 to 99 percent.')
     with transaction(True) as c:
-        me(req,c,('admin',));expire(c);old=settings(c);qr=old['qr']
+        provider=me(req,c,('pandit','admin'));expire(c);old=merchant_settings(c,provider);qr=old['qr']
+        if provider['role']=='pandit' and key:fail(400,'Online gateway belongs to the platform merchant.')
         if key and key!=env('RAZORPAY_KEY_ID'):fail(400,'The Razorpay Key ID must match the server merchant configuration.')
         if key!=old['gateway_key'] and one(c,'SELECT id FROM payments WHERE method="online" AND status IN ("creating","pending")'):fail(409,'Wait for pending gateway payments before changing the key.')
         if data.get('remove_qr') is True:qr=''
@@ -826,21 +921,26 @@ def save_payment_settings(req:Request,data:dict):
                 if im.format not in ('PNG','JPEG','WEBP') or im.width*im.height>16_000_000:raise ValueError()
                 im.thumbnail((1024,1024));buf=io.BytesIO();im.convert('RGB').save(buf,format='PNG');qr='data:image/png;base64,'+base64.b64encode(buf.getvalue()).decode()
             except Exception:fail(400,'Upload a PNG, JPG or WebP QR image under 2 MB.')
+        if provider['role']=='pandit':
+            c.execute('INSERT INTO provider_payments VALUES(?,?,?,?,?,?) ON CONFLICT(provider_id) DO UPDATE SET upi_id=excluded.upi_id,merchant_name=excluded.merchant_name,qr=excluded.qr,advance_percent=excluded.advance_percent,allow_offline=excluded.allow_offline',(provider['id'],upi,name,qr,advance,int(data.get('allow_offline') is True)))
+            return {'ok':True,**payment_config(c,provider)}
         c.execute('UPDATE payment_settings SET gateway_key=?,upi_id=?,merchant_name=?,qr=?,advance_percent=?,allow_offline=? WHERE id=1',(key,upi,name,qr,advance,int(data.get('allow_offline') is True)))
         return {'ok':True,**payment_config(c)}
 @app.get('/api/payment-qr')
-def payment_qr():
+def payment_qr(req:Request):
     from fastapi.responses import Response
     with transaction() as c:
-        qr=settings(c)['qr']
+        qr=merchant_settings(c,session_provider(c,me(req,c,optional=True)))['qr']
         if not qr:fail(404,'No QR configured.')
         return Response(base64.b64decode(qr.split(',',1)[1]),media_type='image/png',headers={'Cache-Control':'no-store'})
 @app.post('/api/admin/payments/{id}/review')
 def review_payment(req:Request,id:str,data:dict):
     with transaction(True) as c:
-        me(req,c,('admin',));expire(c);p=one(c,'SELECT * FROM payments WHERE id=? AND method="manual"',(id,))
+        reviewer=me(req,c,('pandit','admin'));expire(c);p=one(c,'SELECT * FROM payments WHERE id=? AND method="manual"',(id,))
         if not p or p['status'] not in ('review','expired') or not p['reference']:fail(409,'No submitted payment awaiting review.')
         o=one(c,'SELECT * FROM orders WHERE id=?',(p['order_id'],))
+        merchant=order_provider(c,o['id'])
+        if (merchant and merchant['id']!=reviewer['id']) or (not merchant and reviewer['role']!='admin'):fail(403,'This payment belongs to another merchant.')
         if data.get('approve') is True:
             if data.get('bank_verified') is not True:fail(400,'Verify the amount and reference in your bank first.')
             record_payment(c,p)
@@ -855,10 +955,26 @@ def save_product(req:Request,data:dict):
     if not 100<=price<=100000000 or not 0<=stock<=1000000:fail(400,'Invalid price or stock.')
     id=str(data.get('id') or uid());art=data.get('art','puja');art=art if art in ('puja','satya','griha','ganesh','havan') else 'puja'
     with transaction(True) as c:
-        me(req,c,('admin',));expire(c)
+        merchant=me(req,c,('pandit','admin'));expire(c)
         existing=one(c,'SELECT id FROM products WHERE id=?',(id,))
+        if existing:
+            owner=one(c,'SELECT provider_id FROM product_providers WHERE product_id=?',(id,))
+            if (owner and owner['provider_id']!=merchant['id']) or (not owner and merchant['role']!='admin'):fail(403,'Product belongs to another merchant.')
         if existing and one(c,'SELECT i.order_id FROM items i JOIN orders o ON o.id=i.order_id WHERE i.product_id=? AND o.status="pending"',(id,)):fail(409,'Wait for pending checkout reservations before editing this product.')
-        c.execute('INSERT INTO products VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,description=excluded.description,contents=excluded.contents,price=excluded.price,stock=excluded.stock,art=excluded.art,active=excluded.active',(id,name,desc,contents,price,stock,art,int(data.get('active',True) is True)));return {'ok':True}
+        c.execute('INSERT INTO products VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,description=excluded.description,contents=excluded.contents,price=excluded.price,stock=excluded.stock,art=excluded.art,active=excluded.active',(id,name,desc,contents,price,stock,art,int(data.get('active',True) is True)))
+        if not existing and merchant['role']=='pandit':c.execute('INSERT INTO product_providers VALUES(?,?)',(id,merchant['id']))
+        if data.get('image'):
+            try:
+                encoded=field(data,'image',1,2800000)
+                raw=base64.b64decode(encoded,validate=True)
+                if len(raw)>2000000:raise ValueError()
+                image=Image.open(io.BytesIO(raw))
+                if image.format not in ('PNG','JPEG','WEBP') or image.width*image.height>16000000:raise ValueError()
+                image.thumbnail((360,360))
+                buf=io.BytesIO();image.convert('RGB').save(buf,format='JPEG',quality=76)
+                c.execute('INSERT INTO product_images VALUES(?,?) ON CONFLICT(product_id) DO UPDATE SET image=excluded.image',(id,base64.b64encode(buf.getvalue()).decode()))
+            except (ValueError,OSError,Image.DecompressionBombError):fail(400,'Choose a JPEG, PNG or WebP under 2 MB.')
+        return {'ok':True}
 @app.post('/api/admin/users/{id}')
 def toggle_user(req:Request,id:str,data:dict):
     with transaction(True) as c:
@@ -991,20 +1107,6 @@ def owner_calendar(req:Request):
     with transaction(True) as c:
         u=owner_account(req,c);expire(c)
         return rows(c,'SELECT s.*,o.status,u.name AS customer FROM slots s LEFT JOIN orders o ON o.id=s.reserved_by LEFT JOIN customer_pandits link ON link.customer_id=o.user_id AND link.pandit_id=s.pandit_id LEFT JOIN users u ON u.id=link.customer_id WHERE s.pandit_id=? AND s.end>? ORDER BY s.start',(u['id'],now()-86400*7))
-
-@app.post('/api/owner/slots')
-def owner_add_slot(req:Request,data:dict):
-    try:
-        dt=datetime.fromisoformat(field(data,'start',16,40));dt=dt.replace(tzinfo=IST) if dt.tzinfo is None else dt
-        start=int(dt.timestamp());duration=money(data.get('duration',60))
-    except (ValueError,OverflowError):fail(400,'Invalid date and time.')
-    end=start+duration*60
-    if start<=now() or start>now()+366*86400 or duration not in (15,30,45,60,90,120,180):fail(400,'Select a future date and supported duration.')
-    with transaction(True) as c:
-        u=owner_account(req,c);expire(c)
-        if one(c,'SELECT id FROM slots WHERE pandit_id=? AND start<? AND end>?',(u['id'],end,start)):fail(409,'This time overlaps an existing slot.')
-        c.execute('INSERT INTO slots VALUES(?,?,?,?,NULL)',(uid(),u['id'],start,end))
-        return {'ok':True}
 
 @app.delete('/api/owner/slots/{id}')
 def owner_delete_slot(req:Request,id:str):

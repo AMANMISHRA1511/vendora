@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'package:image_picker/image_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:url_launcher/url_launcher.dart';
@@ -73,14 +75,14 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
    final accounts=registrationBuild||config['accounts_only']==true;
    final catalog=accounts?<dynamic>[]:await Future.wait([api.call('/site'),api.call('/pandits'),api.call('/products')]);
    final linked=object(me['pandit']);
-   final nextSite=me['role']=='customer'?{...linked,'ready':linked.isNotEmpty}:accounts?<String,dynamic>{}:object(catalog[0]);
+   final nextSite=ownerApp&&me['id']!=null?{...me,'ready':true}:me['role']=='customer'?{...linked,'ready':linked.isNotEmpty}:accounts?<String,dynamic>{}:object(catalog[0]);
    final adminSession=me['role']=='admin';
    final allowed=ownerApp?(adminSession||me['role']=='pandit'):me['role']=='customer';
    final nextUser=allowed?me:<String,dynamic>{};
    final ps=accounts?(linked.isEmpty?<Json>[]:[linked]):records(catalog[1]);
    final pr=accounts?<Json>[]:records(catalog[2]);
    final session=nextUser['id']!=null && !accounts;
-   final nextAdmin=ownerApp&&session?object(await api.call(adminSession?'/admin':'/pandit/dashboard')):<String,dynamic>{};
+   final nextAdmin=ownerApp&&session?object(await api.call('/pandit/dashboard')):<String,dynamic>{};
    if(ownerApp&&nextUser['id']!=null){
     nextAdmin['users']=records(await api.call('/pandit/customers'));
    }
@@ -122,7 +124,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
   if(register&&d['password']!=d['confirm_password']){notify('Passwords do not match.');return;}
   final payload={...d}..remove('confirm_password');
   if(register)payload['role']=ownerApp?'pandit':'customer';
-  final ok=await run(()async{await api.call(register?'/register':ownerApp?'/login':'/customer/login',body:payload);});
+  final ok=await run(()async{await api.call(register?'/register':ownerApp?'/pandit/login':'/customer/login',body:payload);});
   if(ok&&mounted){if(!preview)feed.start();await load();}
  }
  Future<void> choosePandit()async{
@@ -180,13 +182,22 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
   final result=await Navigator.push<bool>(context,MaterialPageRoute(builder:(_)=>CheckoutPage(api:api,config:cfg,title:str(p['name']),total:total.toInt(),payload:{'kind':'product','address':data['address'],'items':[{'product_id':p['id'],'qty':q}],'expected_total':total,'notify':false})));
   if(result==true&&mounted){go(1);await load();}
  }
+ Future<void> cancelBooking(Json order)async{
+  final yes=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:const Text('Cancel this booking?'),content:Text(stamp(object(order['appointment'])['start'])),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Keep booking')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Cancel booking'))]));
+  if(yes!=true||!mounted)return;
+  if(await run(()async{await api.call('/orders/'+str(order['id'])+'/cancel',body:{});}))await load();
+ }
+ Future<void> editCustomer()async{
+  final d=await form('Edit profile',[const FieldSpec('name','Name'),const FieldSpec('phone','Mobile number',keyboard:TextInputType.phone)],initial:user);
+  if(d!=null&&mounted&&await run(()async{await api.call('/customer/profile',body:d);}))await load();
+ }
  Future<void> payBalance(Json o)async{
   if(!await requireAccount())return;
   if((o['balance']??0)<=0)return;
   final result=await Navigator.push<bool>(context,MaterialPageRoute(builder:(_)=>CheckoutPage(api:api,config:cfg,title:'Outstanding balance',total:(o['balance'] as num).toInt(),payload:const {},existingOrder:str(o['id']))));
   if(result==true&&mounted)await load();
  }
- Future<void> addSlot()async{
+ Future<void> addSlot([Json? existing])async{
   if(!await requireAccount())return;
   final now=DateTime.now();
   final date=await showDatePicker(context:context,initialDate:now,firstDate:DateTime(now.year,now.month,now.day),lastDate:now.add(const Duration(days:365)));
@@ -196,7 +207,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
   final duration=await showDialog<int>(context:context,builder:(ctx)=>SimpleDialog(title:const Text('Duration'),children:[for(final n in [15,30,45,60,90,120,180])SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,n),child:Text(n.toString()+' minutes'))]));
   if(duration==null||!mounted)return;
   final start=DateTime(date.year,date.month,date.day,tm.hour,tm.minute).toIso8601String();
-  final ok=await run(()async{await api.call(calendarPath+'/slots',body:{'start':start,'duration':duration});notify('Availability saved (IST)');});
+  final ok=await run(()async{await api.call(calendarPath+'/slots'+(existing==null?'':'/'+str(existing['id'])),method:existing==null?'POST':'PUT',body:{'start':start,'duration':duration});notify('Availability saved (IST)');});
   if(ok)await load();
  }
  Future<void> editProduct([Json? p])async{
@@ -206,16 +217,28 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
    const FieldSpec('name','Product name'),const FieldSpec('description','Description'),const FieldSpec('contents','Contents'),const FieldSpec('price','Price (whole rupees)',keyboard:TextInputType.number),const FieldSpec('stock','Stock quantity',keyboard:TextInputType.number),
   ],initial:initial,button:'Save product');
   if(d==null||!mounted)return;
-  final ok=await run(()async{await api.call('/admin/products',body:{...d,if(p!=null)'id':p['id'],'art':p?['art']??'puja','active':true});});
+  final ok=await run(()async{
+   final change=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:const Text('Product image'),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Keep current image')),TextButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Choose image'))]));
+   if(change==null)return;
+   String? image;
+   if(change){
+    final file=await ImagePicker().pickImage(source:ImageSource.gallery,maxWidth:960,maxHeight:960,imageQuality:82);
+    if(file==null)return;
+    if(await file.length()>2000000)throw Exception('Choose an image under 2 MB.');
+    image=base64Encode(await file.readAsBytes());
+   }
+   await api.call('/admin/products',body:{...d,if(image!=null)'image':image,if(p!=null)'id':p['id'],'art':p?['art']??'puja','active':true});});
   if(ok)await load();
  }
  Future<void> editProfile()async{
   if(!await requireAccount())return;
   try{
    final p=object(await api.call(calendarPath+'/profile'));if(!mounted)return;
-   final d=await form('Business profile',[const FieldSpec('name','Display name'),const FieldSpec('city','Service area'),const FieldSpec('specialty','Ceremonies (separated by commas)'),const FieldSpec('bio','About your services'),const FieldSpec('price','Base appointment fee (rupees)'),const FieldSpec('phone','Contact phone')],initial:{...p,'price':(p['price'] as num)~/100},button:'Save profile');
+   final d=await form('Business profile',[const FieldSpec('name','Display name'),const FieldSpec('city','Service area'),const FieldSpec('specialty','Ceremonies (separated by commas)'),const FieldSpec('bio','About your services'),const FieldSpec('price','Base appointment fee (rupees)'),const FieldSpec('phone','Contact phone'),const FieldSpec('public_call','Show contact phone (yes/no)')],initial:{...p,'public_call':p['public_call']==1||p['public_call']==true?'yes':'no','price':(p['price'] as num)~/100},button:'Save profile');
    if(d==null||!mounted)return;
-   final ok=await run(()async{await api.call(calendarPath+'/profile',body:{...d,'public_call':p['public_call']==1||p['public_call']==true});});
+   final setting=str(d['public_call']).trim().toLowerCase();
+   if(!['yes','no'].contains(setting)){notify('Enter yes or no for contact visibility.');return;}
+   final ok=await run(()async{await api.call(calendarPath+'/profile',body:{...d,'public_call':setting=='yes'});});
    if(ok)await load();
   }catch(e){notify(e.toString());}
  }
@@ -256,7 +279,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
   try{
    final v=object(await api.call('/app-version?audience='+(ownerApp?'pandit':'customer')));
    final u=Uri.tryParse(str(v['store_url']));
-   if(v['native_version_code'] is num&&v['native_version_code']>4&&u!=null&&u.scheme=='https'&&(u.host=='uptodown.com'||u.host.endsWith('.uptodown.com')||u.host=='play.google.com')){await launchUrl(u,mode:LaunchMode.externalApplication);}
+   if(v['native_version_code'] is num&&v['native_version_code']>11&&u!=null&&u.scheme=='https'&&(u.host=='uptodown.com'||u.host.endsWith('.uptodown.com')||u.host=='play.google.com')){await launchUrl(u,mode:LaunchMode.externalApplication);}
    else{notify('No newer published native version is configured.');}
   }catch(e){notify('Could not check for updates.');}
  }
@@ -286,7 +309,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
    Row(children:[MetricCard('Confirmed bookings',signedIn?str(metrics['bookings'],'0'):'—',Icons.event_available,const Color(0xfff4eefb)),MetricCard('Customers',signedIn?customers.length.toString():'—',Icons.people_outline,const Color(0xffedf7ed))]),
    const SectionTitle('Quick actions'),
    Row(children:[QuickTile('Availability',Icons.event_available,addSlot),QuickTile('Products',Icons.inventory_2_outlined,()=>go(2)),QuickTile('Bookings',Icons.calendar_today,()=>go(1)),QuickTile('Settings',Icons.settings_outlined,()=>go(4))]),
-   if(isAdmin)...[
+   if(signedIn)...[
    SectionTitle('UPI payment reviews',action:'Settings',onTap:paymentSettings),
    if(records(admin['manual_payments']).isEmpty)const EmptyPanel('No submitted UPI payments.'),
    for(final p in records(admin['manual_payments']))Card(child:Padding(padding:const EdgeInsets.all(12),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
@@ -304,7 +327,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
    for(final u in customers.take(3))ListTile(leading:const CircleAvatar(child:Icon(Icons.person_outline)),title:Text(str(u['name'])),subtitle:Text(str(u['email']))),
   ];
  }
- Widget productTile(Json p)=>Card(color:Colors.white,child:ListTile(leading:ClipRRect(borderRadius:BorderRadius.circular(8),child:Image.asset(photoAsset(p['art']),width:62,height:62,fit:BoxFit.cover)),title:Text(str(p['name'])),subtitle:Text(money(p['price'])+' · '+str(p['stock'])+' in stock\nRepresentative ritual photograph'),trailing:TextButton(onPressed:ownerApp?()=>editProduct(p):(p['stock'] is num&&p['stock']>0?()=>buy(p):null),child:Text(ownerApp?'Edit':'Order'))));
+ Widget productTile(Json p)=>Card(color:Colors.white,child:ListTile(leading:ClipRRect(borderRadius:BorderRadius.circular(8),child:p['image']!=null?Image.memory(base64Decode(str(p['image'])),width:62,height:62,fit:BoxFit.cover):Image.asset(photoAsset(p['art']),width:62,height:62,fit:BoxFit.cover)),title:Text(str(p['name'])),subtitle:Text(money(p['price'])+' · '+str(p['stock'])+' in stock'),trailing:TextButton(onPressed:ownerApp?()=>editProduct(p):(p['stock'] is num&&p['stock']>0?()=>buy(p):null),child:Text(ownerApp?'Edit':'Order'))));
  List<Widget> pages(){
   if(tab==0)return ownerApp?ownerHome():customerHome();
   if(tab==1)return [
@@ -313,11 +336,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
    if(!signedIn)const EmptyPanel('Sign in to view your bookings.'),
    if(signedIn&&orders.isEmpty)const EmptyPanel('No bookings yet.'),
    for(final o in orders)orderTile(o,trailing:!ownerApp&&o['balance'] is num&&o['balance']>0&&['confirmed','pending'].contains(o['status'])?TextButton(onPressed:()=>payBalance(o),child:const Text('Pay balance')):null),
-   if(ownerApp)...[const SectionTitle('Availability'),if(slots.isEmpty)const EmptyPanel('No appointment slots have been added.'),for(final s in slots)Card(child:ListTile(title:Text(stamp(s['start'])),subtitle:Text(s['reserved_by']==null?'Available':'Reserved'),trailing:s['reserved_by']==null?IconButton(icon:const Icon(Icons.delete_outline),onPressed:()async{if(!allowLive())return;final ok=await run(()async{await api.call(calendarPath+'/slots/'+Uri.encodeComponent(str(s['id'])),method:'DELETE');});if(ok)await load();}):null))]
+   if(!ownerApp)for(final o in orders.where((item)=>item['can_cancel']==true))TextButton(onPressed:()=>cancelBooking(o),child:Text('Cancel '+stamp(object(o['appointment'])['start'])+' booking')),
+   if(ownerApp)...[const SectionTitle('Availability'),if(slots.isEmpty)const EmptyPanel('No appointment slots have been added.'),for(final s in slots)Card(child:ListTile(title:Text(stamp(s['start'])),subtitle:Text(s['reserved_by']==null?'Available':'Reserved'),onTap:s['reserved_by']==null?()=>addSlot(s):null,trailing:s['reserved_by']==null?IconButton(icon:const Icon(Icons.delete_outline),onPressed:()async{if(!allowLive())return;final ok=await run(()async{await api.call(calendarPath+'/slots/'+Uri.encodeComponent(str(s['id'])),method:'DELETE');});if(ok)await load();}):null))]
   ];
   if(tab==2){
    final ps=ownerApp?records(admin['products']):products;
-   return [const SectionTitle('Puja essentials'),if(ownerApp&&isAdmin)FilledButton.icon(onPressed:()=>editProduct(),icon:const Icon(Icons.add),label:const Text('Add product')),if(ps.isEmpty)const EmptyPanel('No products have been published.'),for(final p in ps)productTile(p)];
+   return [const SectionTitle('Puja essentials'),if(ownerApp&&signedIn)FilledButton.icon(onPressed:()=>editProduct(),icon:const Icon(Icons.add),label:const Text('Add product')),if(ps.isEmpty)const EmptyPanel('No products have been published.'),for(final p in ps)productTile(p)];
   }
   if(tab==3)return [
    if(ownerApp)...[const SectionTitle('Customers'),if(customers.isEmpty)const EmptyPanel('No customers yet.'),for(final u in customers)Card(child:ListTile(title:Text(str(u['name'])),subtitle:Text(str(u['email']))))],
@@ -329,12 +353,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
    SectionTitle(ownerApp?'Account & settings':'My account'),
    if(!signedIn)...[FilledButton(onPressed:()=>auth(false),child:const Text('Sign in')),OutlinedButton(onPressed:()=>auth(true),child:Text('Create account'))]
    else...[Card(child:ListTile(leading:const CircleAvatar(child:Icon(Icons.person_outline)),title:Text(str(user['name'])),subtitle:Text(str(user['email'])))),
+    if(!ownerApp&&!preview)ListTile(title:const Text('Edit profile'),onTap:editCustomer),
     if(ownerApp)ListTile(title:const Text('Your Pandit code'),subtitle:SelectableText(str(user['pandit_code'],str(user['id']))),trailing:IconButton(tooltip:'Copy Pandit code',icon:const Icon(Icons.copy),onPressed:()async{await Clipboard.setData(ClipboardData(text:str(user['pandit_code'],str(user['id']))));if(mounted)notify('Pandit code copied');})),
     if(!ownerApp&&object(user['pandit']).isEmpty)OutlinedButton(onPressed:choosePandit,child:const Text('Link your Pandit')),
     if(!ownerApp&&object(user['pandit']).isNotEmpty)ListTile(title:const Text('My Pandit'),subtitle:Text(str(object(user['pandit'])['name']))),
     if(ownerApp)...[
     ListTile(leading:const Icon(Icons.edit_outlined),title:const Text('Business profile'),onTap:editProfile),
-    if(isAdmin)ListTile(leading:const Icon(Icons.account_balance_wallet_outlined),title:const Text('Payment settings'),onTap:paymentSettings),
+    ListTile(leading:const Icon(Icons.account_balance_wallet_outlined),title:const Text('Payment settings'),onTap:paymentSettings),
     const SectionTitle('Notification delivery'),
     if(records(admin['notifications']).isEmpty)const EmptyPanel('No notification records.'),
     for(final n in records(admin['notifications']).take(20))ListTile(title:Text(str(n['channel'])),subtitle:Text(str(n['status']))),

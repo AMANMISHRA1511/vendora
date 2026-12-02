@@ -40,7 +40,7 @@ class Api {
    final cookie=r.headers['set-cookie'];
    if(cookie!=null&&cookie.startsWith('vedora_session='))await storage.write(key:'session',value:cookie.split(';').first);
    return jsonDecode(r.body);
-  }finally{c.close();}
+  }on TimeoutException{throw Exception(req.method=='GET'?'The server took too long. Pull down to retry.':'The response timed out. Check your account or order history before retrying.');}on http.ClientException{throw Exception('Connection interrupted. Check your internet connection and refresh.');}finally{c.close();}
  }
  Future<void> logout()async{try{await call('/logout',body:{});}finally{await storage.delete(key:'session');}}
 }

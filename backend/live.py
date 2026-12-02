@@ -6,7 +6,7 @@ import threading
 import psycopg
 
 LOG = logging.getLogger("vedora.live")
-TABLES = ('products','slots','site_profile','payment_settings','users','orders','payments','chats','messages','outbox','app_notifications')
+TABLES = ('products','slots','site_profile','payment_settings','users','orders','payments','chats','messages','outbox','app_notifications','provider_payments','product_images','customer_pandits')
 CHANNEL = 'vedora_live_v1'
 SQL = """
 CREATE OR REPLACE FUNCTION vedora_signal_v1() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -19,8 +19,9 @@ BEGIN
     IF to_jsonb(OLD) = to_jsonb(NEW) THEN RETURN NEW; END IF;
   END IF;
   IF TG_OP = 'DELETE' THEN r := to_jsonb(OLD); ELSE r := to_jsonb(NEW); END IF;
-  IF TG_TABLE_NAME IN ('products','slots','site_profile','payment_settings') THEN
+  IF TG_TABLE_NAME IN ('products','slots','site_profile','payment_settings','provider_payments','product_images') THEN
     scope := 'public';
+  ELSIF TG_TABLE_NAME = 'customer_pandits' THEN cid := r->>'pandit_id';
   ELSIF TG_TABLE_NAME = 'users' THEN
     IF r->>'role' IN ('admin','pandit') THEN scope := 'public';
     ELSE cid := r->>'id'; END IF;
