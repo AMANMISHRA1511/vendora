@@ -37,7 +37,10 @@ void main() {
     Future<void> tap(Finder finder) async {
       await visible(finder);
       await tester.ensureVisible(finder.first);
-      await tester.tap(finder.first);
+      await tester.pumpAndSettle();
+      final target=finder.hitTestable().first;
+      expect(target,findsOneWidget);
+      await tester.tap(target);
       await tester.pump(const Duration(milliseconds:400));
     }
     await visible(find.text(ownerApp?'Manage availability':'Book appointment'));
@@ -63,8 +66,13 @@ void main() {
       await tap(find.byType(SimpleDialogOption).first);
       final slot=find.byWidgetPredicate((w)=>w is ChoiceChip&&w.key is ValueKey<String>&&(w.key as ValueKey<String>).value.startsWith('slot-'));
       await visible(find.byKey(const ValueKey('duration-60')));
+      await visible(slot);
       await tester.scrollUntilVisible(slot,180,scrollable:find.byType(Scrollable).first);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(slot.first);
+      await tester.pumpAndSettle();
       await tap(slot.first);
+      expect(tester.widget<ChoiceChip>(slot.first).selected,isTrue);
       final next=find.widgetWithText(FilledButton,'Continue to details');
       await tester.scrollUntilVisible(next,180,scrollable:find.byType(Scrollable).first);
       expect(tester.widget<FilledButton>(next).onPressed,isNotNull);
