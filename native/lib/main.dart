@@ -443,6 +443,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
      if(mounted)setState((){});
     }),
    ),
+   if(signedIn&&push.enabled)OutlinedButton.icon(onPressed:busy?null:()async{try{await push.test();if(mounted)notify('Test notification queued. Check your phone notification bar.');}catch(e){if(mounted)notify(e.toString().replaceFirst('Exception: ',''));}},icon:const Icon(Icons.notifications_active_outlined),label:const Text('Send test notification')),
    ListTile(leading:const Icon(Icons.privacy_tip_outlined),title:const Text('Privacy policy'),onTap:()async{try{if(!await launchUrl(Uri.parse(origin+'/static/privacy.html')))notify('Could not open privacy policy.');}catch(_){notify('Could not open privacy policy.');}}),
    ListTile(leading:const Icon(Icons.system_update_alt),title:const Text('Check app updates'),onTap:checkUpdate),
    ExpansionTile(title:const Text('Photography credits'),children:[FutureBuilder<String>(future:DefaultAssetBundle.of(context).loadString('assets/photos/CREDITS.txt'),builder:(ctx,s)=>Padding(padding:const EdgeInsets.all(14),child:SelectableText(s.data??'Loading credits…')))]),
