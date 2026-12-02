@@ -44,6 +44,9 @@ for client,label in ((a,'alpha'),(b,'bravo')):
        'qr':'data:image/png;base64,'+encoded,'allow_offline':True}))
     ok(client.post('/api/pandit/profile',json={'name':label,'city':'Mumbai','specialty':'Puja',
        'price':1000,'phone':'+919000000001','public_call':True}))
+ok(a.put('/api/pandit/prices',json={'Puja':1250}))
+assert ok(x.get('/api/pandits'))[0]['service_prices']['Puja']==125000
+assert ok(z.get('/api/pandits'))[0]['service_prices']['Puja']==100000
 assert ok(x.get('/api/config'))['upi_id']=='alpha@upi'
 assert ok(z.get('/api/config'))['upi_id']=='bravo@upi'
 assert x.get('/api/payment-qr').content.startswith(b'\x89PNG')

@@ -170,7 +170,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
   final providers=providersFor(ceremony).toList();
   if(providers.isEmpty){notify('This ceremony is no longer available.');return;}
   final provider=providers.firstWhere((pandit)=>(pandit['free_slots'] as num? ?? 0)>0,orElse:()=>providers.first);
-  final result=await Navigator.push<bool>(context,MaterialPageRoute(builder:(_)=>BookingPage(api:api,pandit:provider,ceremony:ceremony!,config:cfg)));
+  final result=await Navigator.push<bool>(context,MaterialPageRoute(builder:(_)=>BookingPage(api:api,pandit:{...provider,'price':object(provider['service_prices'])[ceremony]??provider['price']},ceremony:ceremony!,config:cfg)));
   if(result==true&&mounted){go(1);await load();}
  }
  Future<void> buy(Json p)async{
@@ -243,6 +243,16 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
    if(ok)await load();
   }catch(e){notify(e.toString());}
  }
+ Future<void> editPrices()async{
+  if(!await requireAccount())return;
+  try{
+   final fees=object(await api.call('/pandit/prices'));
+   if(!mounted)return;
+   if(fees.isEmpty){notify('Add ceremonies to your business profile first.');return;}
+   final result=await form('Puja pricing',[for(final name in fees.keys)FieldSpec(name,name+' (rupees)',keyboard:TextInputType.number)],initial:{for(final e in fees.entries)e.key:(e.value as num)~/100},button:'Save prices');
+   if(result!=null&&mounted&&await run(()async{await api.call('/pandit/prices',method:'PUT',body:result);}))await load();
+  }catch(e){notify(e.toString());}
+ }
  Future<void> paymentSettings()async{
   if(!await requireAccount())return;
   try{
@@ -292,7 +302,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
    Row(children:[QuickTile('Book puja',Icons.calendar_today,()=>book()),QuickTile('Puja essentials',Icons.card_giftcard,()=>go(2)),QuickTile('Chat with Pandit',Icons.headset_mic_outlined,()=>go(3)),QuickTile('Call now',Icons.call_outlined,callOwner)]),
    SectionTitle('Puja services',action:'View all',onTap:()=>book()),
    if(names.isEmpty)const EmptyPanel('No services have been published yet.'),
-   if(names.isNotEmpty)SingleChildScrollView(scrollDirection:Axis.horizontal,child:Row(children:[for(final n in names)SizedBox(width:158,child:PhotoCard(name:n,description:'Personal ceremony appointment',price:money(providersFor(n).first['price']),art:serviceArt(n),button:'Book now',action:()=>book(n)))])),
+   if(names.isNotEmpty)SingleChildScrollView(scrollDirection:Axis.horizontal,child:Row(children:[for(final n in names)SizedBox(width:158,child:PhotoCard(name:n,description:'Personal ceremony appointment',price:money(object(providersFor(n).first['service_prices'])[n]??providersFor(n).first['price']),art:serviceArt(n),button:'Book now',action:()=>book(n)))])),
    const SizedBox(height:15),ShopBanner(onTap:()=>go(2)),
    SectionTitle('Puja essentials',action:'View all',onTap:()=>go(2)),
    if(products.isEmpty)const EmptyPanel('No products have been published yet.'),
@@ -360,6 +370,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
     if(!ownerApp&&object(user['pandit']).isNotEmpty)ListTile(title:const Text('My Pandit'),subtitle:Text(str(object(user['pandit'])['name']))),
     if(ownerApp)...[
     ListTile(leading:const Icon(Icons.edit_outlined),title:const Text('Business profile'),onTap:editProfile),
+    ListTile(leading:const Icon(Icons.currency_rupee),title:const Text('Puja pricing'),onTap:editPrices),
     ListTile(leading:const Icon(Icons.account_balance_wallet_outlined),title:const Text('Payment settings'),onTap:paymentSettings),
     const SectionTitle('Notification delivery'),
     if(records(admin['notifications']).isEmpty)const EmptyPanel('No notification records.'),

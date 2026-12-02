@@ -80,6 +80,7 @@ jobs:
       - name: Start isolated device-test API
         run: |
           python -m pip install -r backend/requirements.txt
+          sed -i 's|</manifest>|<application android:usesCleartextTraffic="true"/></manifest>|' native/android/app/src/debug/AndroidManifest.xml
           cd backend
           VEDORA_DB="$RUNNER_TEMP/device.sqlite" OWNER_SETUP_TOKEN="isolated-device-test-only-invitation" python -m uvicorn app:app --host 127.0.0.1 --port 8765 > "$RUNNER_TEMP/device-api.log" 2>&1 &
           for attempt in {1..20}; do curl -fsS http://127.0.0.1:8765/healthz && break; sleep 1; done
@@ -98,7 +99,7 @@ jobs:
           working-directory: native
           script: |
             adb reverse tcp:8765 tcp:8765
-            flutter drive --driver=test_driver/device.dart --target=integration_test/device_test.dart --dart-define=API_ORIGIN=http://127.0.0.1:8765 --dart-define=OWNER_APP=${{ matrix.app == 'pandit' }}
+            flutter drive --debug --driver=test_driver/device.dart --target=integration_test/device_test.dart --dart-define=API_ORIGIN=http://127.0.0.1:8765 --dart-define=OWNER_APP=${{ matrix.app == 'pandit' }}
       - uses: actions/upload-artifact@v4
         with:
           name: vedora-${{ matrix.app }}-device-screenshots

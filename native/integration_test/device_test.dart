@@ -40,6 +40,7 @@ void main() {
       await tester.tap(finder.first);
       await tester.pump(const Duration(milliseconds:400));
     }
+    await visible(find.textContaining('Reconnecting'));
     await tap(find.byTooltip('Account'));
     await tap(find.text('Sign in'));
     final fields=find.byType(TextFormField);
@@ -52,7 +53,7 @@ void main() {
     await tester.pump();
     await binding.takeScreenshot(ownerApp?'pandit-account':'customer-account');
     await tap(find.byType(NavigationDestination).at(0));
-    await visible(find.text(ownerApp?'Recent customers':'Puja services'));
+    await visible(find.text(ownerApp?'Manage availability':'Book appointment'));
     await binding.takeScreenshot(ownerApp?'pandit-dashboard':'customer-home');
     await tap(find.byType(NavigationDestination).at(1));
     await visible(find.text(ownerApp?'Bookings & availability':'My bookings'));
@@ -61,6 +62,7 @@ void main() {
     await tap(find.byType(NavigationDestination).at(3));
     await visible(find.text(ownerApp?'Sample Customer':'Start conversation'));
     await tap(find.byType(NavigationDestination).at(4));
+    await tester.scrollUntilVisible(find.text('Sign out'),240,scrollable:find.byType(Scrollable).first);
     await tap(find.text('Sign out'));
     await visible(find.text('Create account'));
   });

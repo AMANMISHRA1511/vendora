@@ -136,6 +136,7 @@ def init_db():
     CREATE INDEX IF NOT EXISTS orders_expiry ON orders(status,expires);
     CREATE INDEX IF NOT EXISTS outbox_ready ON outbox(status,next_attempt);
     CREATE TABLE IF NOT EXISTS provider_payments(provider_id TEXT PRIMARY KEY REFERENCES users(id),upi_id TEXT NOT NULL,merchant_name TEXT NOT NULL,qr TEXT NOT NULL,advance_percent INTEGER NOT NULL,allow_offline INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS ceremony_prices(provider_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,name TEXT NOT NULL,price INTEGER NOT NULL CHECK(price>0),PRIMARY KEY(provider_id,name));
     CREATE TABLE IF NOT EXISTS product_images(product_id TEXT PRIMARY KEY REFERENCES products(id) ON DELETE CASCADE,image TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS product_providers(product_id TEXT PRIMARY KEY REFERENCES products(id) ON DELETE CASCADE,provider_id TEXT NOT NULL REFERENCES users(id));
     CREATE INDEX IF NOT EXISTS provider_products ON product_providers(provider_id,product_id);
@@ -599,6 +600,26 @@ def logout(req:Request):
         c.execute('DELETE FROM push_devices WHERE session_hash=?',(session_hash,))
         c.execute('DELETE FROM sessions WHERE token=?',(session_hash,))
     res=JSONResponse({'ok':True});res.delete_cookie('vedora_session',path='/');return res
+def service_prices(c,provider):
+    names=[v.strip() for v in re.split(r'[,;\n]',provider['specialty']) if v.strip()]
+    overrides={r['name']:r['price'] for r in rows(c,'SELECT name,price FROM ceremony_prices WHERE provider_id=?',(provider['id'],))}
+    return {name:overrides.get(name,provider['price']) for name in names}
+
+@app.get('/api/pandit/prices')
+def read_prices(req:Request):
+    with transaction() as c:return service_prices(c,me(req,c,('pandit','admin')))
+
+@app.put('/api/pandit/prices')
+def update_prices(req:Request,data:dict):
+    with transaction(True) as c:
+        provider=me(req,c,('pandit','admin'));current=service_prices(c,provider)
+        if set(data)!=set(current):fail(409,'Ceremonies changed. Reopen pricing.')
+        for name,value in data.items():
+            price=money(value)*100
+            if not 100<=price<=10000000:fail(400,'Enter a fee between 1 and 100000 rupees.')
+            c.execute('INSERT INTO ceremony_prices VALUES(?,?,?) ON CONFLICT(provider_id,name) DO UPDATE SET price=excluded.price',(provider['id'],name,price))
+        return {'ok':True}
+
 @app.get('/api/pandits')
 def pandits(req:Request):
     with transaction(True) as c:
@@ -607,6 +628,7 @@ def pandits(req:Request):
             provider=linked_pandit(c,u['id'])
             if not provider or not provider['active']:return []
             entry=dict(provider)
+            entry['service_prices']=service_prices(c,provider)
             entry['free_slots']=one(c,'SELECT count(*) n FROM slots WHERE pandit_id=? AND start>? AND reserved_by IS NULL',(entry['id'],now()))['n']
             return [entry]
         if PRELAUNCH:return []
@@ -698,6 +720,10 @@ def create_order(req:Request,data:dict):
             if not provider or provider['id']!=s['pandit_id']:fail(403,'Choose a slot with your linked Pandit.')
             total=s['price']
             ceremony=field(data,'ceremony',2,80) if data.get('ceremony') else 'Personal appointment'
+            if data.get('ceremony'):
+                fees=service_prices(c,merchant)
+                if ceremony not in fees:fail(409,'This ceremony is no longer offered.')
+                total=fees[ceremony]
             venue=field(data,'venue',10,300) if data.get('venue') else ''
             if not STAGING and not venue:fail(400,'Enter the ceremony address.')
             notes=str(data.get('notes','')).strip()[:120]
@@ -1150,7 +1176,7 @@ def release_readiness():
     with transaction() as c:
         owner=site_owner(c)
         recorded=bool(owner and one(c,'SELECT owner_id FROM owner_verification WHERE owner_id=?',(owner['id'],)))
-        return {'verified_owner':bool(not STAGING and recorded),'owner_identity_recorded':recorded,'secure_cookies':SECURE_COOKIE,'production_database_confirmed':bool(not STAGING and DATABASE_URL and env('PRODUCTION_DATABASE_CONFIRMED')=='1')}
+        return {'verified_owner':bool(not STAGING and recorded),'owner_identity_recorded':recorded,'secure_cookies':SECURE_COOKIE,'firebase_credentials_configured':push_configured(),'database_confirmation_recorded':env('PRODUCTION_DATABASE_CONFIRMED')=='1','production_database_confirmed':bool(not STAGING and DATABASE_URL and env('PRODUCTION_DATABASE_CONFIRMED')=='1')}
 
 @app.get('/api/app-version')
 def app_version(audience:str='customer'):
