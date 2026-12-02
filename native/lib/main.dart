@@ -48,8 +48,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
   feed=LiveFeed(api,requestRefresh,(v){live=v;});
   push=PushController(api,refresh:requestRefresh,opened:(){if(mounted&&!disposed){pushOpenPending=true;requestRefresh();}},report:(message){if(mounted&&!disposed)notify(message);});
   push.initialize().then((_) {if(mounted&&!disposed)requestRefresh();});
-  load();
-  fallback=Timer.periodic(const Duration(seconds:12),(_){if(!live&&WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed)requestRefresh();});
+  load(quiet:true);
+  fallback=Timer.periodic(const Duration(seconds:5),(_){if((!loaded||!live)&&WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed&&!busy&&!foregroundPending&&backgroundRefresh==null)requestRefresh();});
  }
  @override void didChangeAppLifecycleState(AppLifecycleState state){
   if(state==AppLifecycleState.resumed){if(!preview&&feed.stopped)feed.start();requestRefresh();}
@@ -358,11 +358,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
    const SizedBox(height:11),
    Row(children:[QuickTile('Book puja',Icons.calendar_today,()=>book()),QuickTile('Puja essentials',Icons.card_giftcard,()=>go(2)),QuickTile('Chat with Pandit',Icons.headset_mic_outlined,()=>go(3)),QuickTile('Call now',Icons.call_outlined,callOwner)]),
    SectionTitle('Puja services',action:'View all',onTap:()=>book()),
-   if(names.isEmpty)const EmptyPanel('No services have been published yet.'),
+   if(loaded&&names.isEmpty)const EmptyPanel('No services have been published yet.'),
    if(names.isNotEmpty)SingleChildScrollView(scrollDirection:Axis.horizontal,child:Row(children:[for(final n in names)SizedBox(width:158,child:PhotoCard(name:n,description:'Personal ceremony appointment',price:money(object(providersFor(n).first['service_prices'])[n]??providersFor(n).first['price']),art:serviceArt(n),button:'Book now',action:()=>book(n)))])),
    const SizedBox(height:15),ShopBanner(onTap:()=>go(2)),
    SectionTitle('Puja essentials',action:'View all',onTap:()=>go(2)),
-   if(products.isEmpty)const EmptyPanel('No products have been published yet.'),
+   if(loaded&&products.isEmpty)const EmptyPanel('No products have been published yet.'),
    for(final p in products.take(3))productTile(p),
   ];
  }
@@ -452,9 +452,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
  @override Widget build(BuildContext context)=>Scaffold(
   appBar:AppBar(backgroundColor:ownerApp?brown:ivory,foregroundColor:ownerApp?Colors.white:maroon,leading:IconButton(icon:const Icon(Icons.menu),onPressed:()=>go(4)),title:Row(children:[const Icon(Icons.local_florist,color:Color(0xffdc942c),size:31),const SizedBox(width:8),Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text('Vedora',style:TextStyle(color:ownerApp?Colors.white:maroon,fontFamily:'serif',fontWeight:FontWeight.bold,fontSize:24)),Text(ownerApp?'Pandit Ji Admin':ownerName,overflow:TextOverflow.ellipsis,style:TextStyle(color:ownerApp?Colors.white70:brown,fontSize:11))]))]),actions:[IconButton(tooltip:'Notifications',onPressed:openNotifications,icon:Badge(isLabelVisible:unread>0,label:Text(unread.toString()),child:const Icon(Icons.notifications_none))),IconButton(tooltip:'Account',icon:const Icon(Icons.person_outline),onPressed:()=>go(4))]),
   body:RefreshIndicator(onRefresh:load,child:ListView(physics:const AlwaysScrollableScrollPhysics(),padding:const EdgeInsets.all(12),children:[
-   if(!loaded&&error.isEmpty&&!busy)OutlinedButton.icon(onPressed:()=>load(),icon:const Icon(Icons.refresh),label:const Text('Retry connection')),
    if(loaded&&preview)Padding(padding:const EdgeInsets.symmetric(vertical:6),child:Text(accountMode?'Account registration open · Bookings pending':'Read-only preview · Production activation pending',style:const TextStyle(fontSize:11,color:maroon))),
-   if(error.isNotEmpty)...[EmptyPanel(error,icon:Icons.error_outline),OutlinedButton(onPressed:busy?null:()=>load(),child:const Text('Retry'))],
+   if(loaded&&error.isNotEmpty)EmptyPanel(error,icon:Icons.error_outline),
    ...pages(),
   ])),
   bottomNavigationBar:NavigationBar(backgroundColor:ownerApp?brown:ivory,indicatorColor:const Color(0xffffe1b0),labelTextStyle:WidgetStateProperty.all(TextStyle(fontSize:10,color:ownerApp?Colors.white:maroon)),selectedIndex:tab,onDestinationSelected:go,destinations:[
