@@ -178,7 +178,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
   if(n.contains('satya'))return 'satya';
   return 'puja';
  }
- Future<void> book([String? ceremony])async{
+ Future<void> book([String? ceremony, Json initial=const {}])async{
   if(!await requireAccount())return;
   if(pandits.isEmpty){notify('No owner has published services yet.');return;}
   final names=serviceNames();
@@ -190,8 +190,14 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
   final providers=providersFor(ceremony).toList();
   if(providers.isEmpty){notify('This ceremony is no longer available.');return;}
   final provider=providers.firstWhere((pandit)=>(pandit['free_slots'] as num? ?? 0)>0,orElse:()=>providers.first);
-  final result=await Navigator.push<bool>(context,MaterialPageRoute(builder:(_)=>BookingPage(api:api,pandit:{...provider,'price':object(provider['service_prices'])[ceremony]??provider['price']},ceremony:ceremony!,config:cfg)));
+  final result=await Navigator.push<bool>(context,MaterialPageRoute(builder:(_)=>BookingPage(api:api,pandit:{...provider,'price':object(provider['service_prices'])[ceremony]??provider['price']},ceremony:ceremony!,config:cfg,initial:initial)));
   if(result==true&&mounted){go(1);await load();}
+ }
+ Future<void> repeatBooking(Json order)async{
+  final parts=str(order['address']).split(' | ');
+  final ceremony=parts.first.trim();
+  if(!serviceNames().contains(ceremony)){notify('This service is no longer offered. Choose a current service.');await book();return;}
+  await book(ceremony,{'venue':parts.length>1?parts[1]:'','notes':parts.length>2?parts.skip(2).join(' | '):''});
  }
  Future<void> buy(Json p)async{
   if(!await requireAccount())return;
@@ -366,7 +372,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
    if(ownerApp)FilledButton.icon(onPressed:addSlot,icon:const Icon(Icons.add),label:const Text('Add availability')),
    if(!signedIn)const EmptyPanel('Sign in to view your bookings.'),
    if(signedIn&&orders.isEmpty)const EmptyPanel('No bookings yet.'),
-   for(final o in orders)orderTile(o,trailing:!ownerApp&&o['balance'] is num&&o['balance']>0&&['confirmed','pending'].contains(o['status'])?TextButton(onPressed:()=>payBalance(o),child:const Text('Pay balance')):null),
+   for(final o in orders)...[orderTile(o,trailing:!ownerApp&&o['balance'] is num&&o['balance']>0&&['confirmed','pending'].contains(o['status'])?TextButton(onPressed:()=>payBalance(o),child:const Text('Pay balance')):null),if(!ownerApp&&o['kind']=='appointment')Align(alignment:Alignment.centerRight,child:TextButton.icon(onPressed:()=>repeatBooking(o),icon:const Icon(Icons.repeat),label:const Text('Book again')))],
    if(!ownerApp)for(final o in orders.where((item)=>item['can_cancel']==true))TextButton(onPressed:()=>cancelBooking(o),child:Text('Cancel '+stamp(object(o['appointment'])['start'])+' booking')),
    if(ownerApp)...[const SectionTitle('Availability'),if(slots.isEmpty)const EmptyPanel('No appointment slots have been added.'),for(final s in slots)Card(child:ListTile(title:Text(stamp(s['start'])),subtitle:Text(s['reserved_by']==null?'Available':'Reserved'),onTap:s['reserved_by']==null?()=>addSlot(s):null,trailing:s['reserved_by']==null?IconButton(icon:const Icon(Icons.delete_outline),onPressed:()async{if(!allowLive())return;final ok=await run(()async{await api.call(calendarPath+'/slots/'+Uri.encodeComponent(str(s['id'])),method:'DELETE');});if(ok)await load();}):null))]
   ];
@@ -414,9 +420,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
  @override Widget build(BuildContext context)=>Scaffold(
   appBar:AppBar(backgroundColor:ownerApp?brown:ivory,foregroundColor:ownerApp?Colors.white:maroon,leading:IconButton(icon:const Icon(Icons.menu),onPressed:()=>go(4)),title:Row(children:[const Icon(Icons.local_florist,color:Color(0xffdc942c),size:31),const SizedBox(width:8),Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text('Vedora',style:TextStyle(color:ownerApp?Colors.white:maroon,fontFamily:'serif',fontWeight:FontWeight.bold,fontSize:24)),Text(ownerApp?'Pandit Ji Admin':ownerName,overflow:TextOverflow.ellipsis,style:TextStyle(color:ownerApp?Colors.white70:brown,fontSize:11))]))]),actions:[IconButton(tooltip:'Notifications',onPressed:openNotifications,icon:Badge(isLabelVisible:unread>0,label:Text(unread.toString()),child:const Icon(Icons.notifications_none))),IconButton(tooltip:'Account',icon:const Icon(Icons.person_outline),onPressed:()=>go(4))]),
   body:RefreshIndicator(onRefresh:load,child:ListView(physics:const AlwaysScrollableScrollPhysics(),padding:const EdgeInsets.all(12),children:[
-   if(!loaded||busy)const LinearProgressIndicator(),
+   if((!loaded&&error.isEmpty)||busy)const LinearProgressIndicator(),
    if(loaded&&preview)Padding(padding:const EdgeInsets.symmetric(vertical:6),child:Text(accountMode?'Account registration open · Bookings pending':'Read-only preview · Production activation pending',style:const TextStyle(fontSize:11,color:maroon))),
-   if(error.isNotEmpty)EmptyPanel(error,icon:Icons.error_outline),
+   if(error.isNotEmpty)...[EmptyPanel(error,icon:Icons.error_outline),OutlinedButton(onPressed:busy?null:()=>load(),child:const Text('Retry'))],
    ...pages(),
   ])),
   bottomNavigationBar:NavigationBar(backgroundColor:ownerApp?brown:ivory,indicatorColor:const Color(0xffffe1b0),labelTextStyle:WidgetStateProperty.all(TextStyle(fontSize:10,color:ownerApp?Colors.white:maroon)),selectedIndex:tab,onDestinationSelected:go,destinations:[
