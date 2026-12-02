@@ -28,20 +28,34 @@ class Api {
  Uri uri(String path){final u=Uri.parse(origin+'/api'+path);if((u.scheme!='https'&&!(kDebugMode&&origin=='http://127.0.0.1:8765'))||u.userInfo.isNotEmpty)throw StateError('A secure API origin is required.');return u;}
  Future<Map<String,String>> headers()async{final cookie=await storage.read(key:'session');return {'Accept':'application/json','Content-Type':'application/json',if(cookie!=null)'Cookie':cookie};}
  Future<dynamic> call(String path,{Json? body,String? method})async{
-  final req=http.Request(method??(body==null?'GET':'POST'),uri(path))..followRedirects=false;
-  req.headers.addAll(await headers());
-  if(body!=null)req.body=jsonEncode(body);
-  final c=http.Client();
-  try{
-   final r=await c.send(req).then(http.Response.fromStream).timeout(Duration(seconds:req.method=='GET'?65:30));
-   if(r.statusCode>=300){
-    dynamic detail;try{detail=jsonDecode(r.body)['detail'];}catch(_){}
-    throw Exception(detail is String?detail:'Request failed ('+r.statusCode.toString()+')');
-   }
-   final cookie=r.headers['set-cookie'];
-   if(cookie!=null&&cookie.startsWith('vedora_session='))await storage.write(key:'session',value:cookie.split(';').first);
-   return jsonDecode(r.body);
-  }on TimeoutException{throw Exception(req.method=='GET'?'The server took too long. Pull down to retry.':'The response timed out. Check your account or order history before retrying.');}on http.ClientException{throw Exception('Connection interrupted. Check your internet connection and refresh.');}finally{c.close();}
+  final verb=(method??(body==null?'GET':'POST')).toUpperCase();
+  final readOnly=verb=='GET'&&body==null;
+  final h=await headers();
+  for(var attempt=0;;attempt++){
+   final req=http.Request(verb,uri(path))..followRedirects=false;
+   req.headers.addAll(h);
+   if(body!=null)req.body=jsonEncode(body);
+   final c=http.Client();
+   try{
+    final r=await c.send(req).then(http.Response.fromStream).timeout(Duration(seconds:readOnly?45:30));
+    if([502,503,504].contains(r.statusCode)){
+     if(readOnly&&attempt<1){}else{throw Exception(readOnly?'Server temporarily unavailable. Please refresh.':'Server response unavailable. Check your account or order history before retrying.');}
+    }else{
+     if(r.statusCode>=300){
+      dynamic detail;try{detail=jsonDecode(r.body)['detail'];}catch(_){}
+      throw Exception(detail is String?detail:'Request failed ('+r.statusCode.toString()+')');
+     }
+     final cookie=r.headers['set-cookie'];
+     if(cookie!=null&&cookie.startsWith('vedora_session='))await storage.write(key:'session',value:cookie.split(';').first);
+     return jsonDecode(r.body);
+    }
+   }on TimeoutException{
+    if(!readOnly||attempt>=1)throw Exception(readOnly?'The server took too long. Pull down to retry.':'The response timed out. Check your account or order history before retrying.');
+   }on http.ClientException{
+    if(!readOnly||attempt>=1)throw Exception(readOnly?'Connection interrupted. Check your internet connection and refresh.':'Connection interrupted. Check your account or order history before retrying.');
+   }finally{c.close();}
+   await Future<void>.delayed(const Duration(seconds:2));
+  }
  }
  Future<void> logout()async{try{await call('/logout',body:{});}finally{await storage.delete(key:'session');}}
 }
