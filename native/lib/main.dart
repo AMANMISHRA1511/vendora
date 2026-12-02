@@ -24,6 +24,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
  List<Json> alerts=[];
  String inboxUser='';
  bool busy=false,loaded=false,live=false,queued=false,disposed=false;
+ Completer<void>? backgroundRefresh;
+ bool foregroundPending=false;
  String error='';
  Json site={},cfg={},user={},admin={};
  List<Json> pandits=[],products=[],orders=[],slots=[],chats=[];
@@ -43,7 +45,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
  @override void initState(){
   super.initState();
   WidgetsBinding.instance.addObserver(this);
-  feed=LiveFeed(api,requestRefresh,(v){if(mounted&&!disposed)setState(()=>live=v);});
+  feed=LiveFeed(api,requestRefresh,(v){live=v;});
   push=PushController(api,refresh:requestRefresh,opened:(){if(mounted&&!disposed){pushOpenPending=true;requestRefresh();}},report:(message){if(mounted&&!disposed)notify(message);});
   push.initialize().then((_) {if(mounted&&!disposed)requestRefresh();});
   load();
@@ -57,11 +59,22 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
  void requestRefresh(){
   if(disposed)return;
   queued=true;debounce?.cancel();
-  debounce=Timer(const Duration(milliseconds:300),(){if(mounted&&!busy){queued=false;load(quiet:true);}});
+  debounce=Timer(const Duration(milliseconds:300),(){if(mounted&&!busy&&!foregroundPending&&backgroundRefresh==null){queued=false;load(quiet:true);}});
  }
  void notify(String s){if(mounted)ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(s)));}
  Future<bool> run(Future<void> Function() f,{bool quiet=false})async{
-  if(busy||disposed)return false;
+  if(disposed||busy||foregroundPending)return false;
+  if(backgroundRefresh!=null){
+   if(quiet){queued=true;return false;}
+   foregroundPending=true;
+   try{await backgroundRefresh!.future;}finally{foregroundPending=false;}
+   if(disposed||!mounted||busy)return false;
+  }
+  if(quiet){
+   final done=Completer<void>();backgroundRefresh=done;
+   try{await f();return true;}catch(_){return false;}
+   finally{backgroundRefresh=null;done.complete();if(mounted&&!disposed&&queued&&!foregroundPending)requestRefresh();}
+  }
   setState((){busy=true;if(!quiet)error='';});
   try{await f();return true;}
   catch(e){if(mounted)setState(()=>error=e.toString().replaceFirst('Exception: ',''));return false;}
@@ -82,14 +95,20 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
    final ps=accounts?(linked.isEmpty?<Json>[]:[linked]):records(catalog[1]);
    final pr=accounts?<Json>[]:records(catalog[2]);
    final session=nextUser['id']!=null && !accounts;
-   final nextAdmin=ownerApp&&session?object(await api.call('/pandit/dashboard')):<String,dynamic>{};
-   if(ownerApp&&nextUser['id']!=null){
-    nextAdmin['users']=records(await api.call('/pandit/customers'));
-   }
-   final nextSlots=ownerApp&&session?(adminSession?records(await api.call('/owner/calendar')):records(nextAdmin['slots'])):<Json>[];
-   final nextOrders=ownerApp?records(nextAdmin['orders']):session?records(await api.call('/orders')):<Json>[];
-   final nextChats=session?records(await api.call('/chats')):<Json>[];
-   final inbox=session?object(await api.call('/notifications')):<String,dynamic>{};
+   final results=await Future.wait<dynamic>([
+    if(ownerApp&&session)api.call('/pandit/dashboard') else Future.value(<String,dynamic>{}),
+    if(ownerApp&&nextUser['id']!=null)api.call('/pandit/customers') else Future.value(<Json>[]),
+    if(ownerApp&&session&&adminSession)api.call('/owner/calendar') else Future.value(<Json>[]),
+    if(!ownerApp&&session)api.call('/orders') else Future.value(<Json>[]),
+    if(session)api.call('/chats') else Future.value(<Json>[]),
+    if(session)api.call('/notifications') else Future.value(<String,dynamic>{}),
+   ]);
+   final nextAdmin=object(results[0]);
+   if(ownerApp)nextAdmin['users']=records(results[1]);
+   final nextSlots=ownerApp&&session?(adminSession?records(results[2]):records(nextAdmin['slots'])):<Json>[];
+   final nextOrders=ownerApp?records(nextAdmin['orders']):records(results[3]);
+   final nextChats=records(results[4]);
+   final inbox=object(results[5]);
    final nextAlerts=records(inbox['items']);
    if(ownerApp)nextAdmin['notifications']=nextAlerts;
    final nextUnread=(inbox['unread'] as num?)?.toInt()??0;
@@ -106,6 +125,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
   },quiet:quiet);
  }
  bool allowLive(){
+  if(!loaded){notify('Connecting to Vedora. Please try again shortly.');return false;}
   if(preview){notify(accountMode?'Bookings and payments are pending activation.':'The production service is not activated. No real information is collected in this preview.');return false;}
   return true;
  }
@@ -162,7 +182,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
   if(!await requireAccount())return;
   if(pandits.isEmpty){notify('No owner has published services yet.');return;}
   final names=serviceNames();
-  if(names.isEmpty){notify('No ceremonies are currently offered.');return;}
+  if(names.isEmpty){notify('Your Pandit has not published puja services yet. Contact them to set up a service and price.');return;}
   if(ceremony==null){
    ceremony=await showDialog<String>(context:context,builder:(ctx)=>SimpleDialog(title:const Text('Select a puja'),children:[for(final n in names)SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,n),child:Text(n))]));
   }
@@ -290,7 +310,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
   try{
    final v=object(await api.call('/app-version?audience='+(ownerApp?'pandit':'customer')));
    final u=Uri.tryParse(str(v['store_url']));
-   if(v['native_version_code'] is num&&v['native_version_code']>11&&u!=null&&u.scheme=='https'&&(u.host=='uptodown.com'||u.host.endsWith('.uptodown.com')||u.host=='play.google.com')){await launchUrl(u,mode:LaunchMode.externalApplication);}
+   if(v['native_version_code'] is num&&v['native_version_code']>12&&u!=null&&u.scheme=='https'&&(u.host=='uptodown.com'||u.host.endsWith('.uptodown.com')||u.host=='play.google.com')){await launchUrl(u,mode:LaunchMode.externalApplication);}
    else{notify('No newer published native version is configured.');}
   }catch(e){notify('Could not check for updates.');}
  }
@@ -352,7 +372,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
   ];
   if(tab==2){
    final ps=ownerApp?records(admin['products']):products;
-   return [const SectionTitle('Puja essentials'),if(ownerApp&&signedIn)FilledButton.icon(onPressed:()=>editProduct(),icon:const Icon(Icons.add),label:const Text('Add product')),if(ps.isEmpty)const EmptyPanel('No products have been published.'),for(final p in ps)productTile(p)];
+   return [if(ownerApp&&signedIn)...[SectionTitle('Puja services',action:'Edit services',onTap:editProfile),if(str(object(admin['profile'])['specialty']).trim().isEmpty)const EmptyPanel('Add ceremony names and an appointment fee to allow customers to book.'),FilledButton.icon(onPressed:editProfile,icon:const Icon(Icons.edit_outlined),label:const Text('Manage puja services')),OutlinedButton(onPressed:editPrices,child:const Text('Manage puja prices'))],const SectionTitle('Puja essentials'),if(ownerApp&&signedIn)FilledButton.icon(onPressed:()=>editProduct(),icon:const Icon(Icons.add),label:const Text('Add product')),if(ps.isEmpty)const EmptyPanel('No products have been published.'),for(final p in ps)productTile(p)];
   }
   if(tab==3)return [
    if(ownerApp)...[const SectionTitle('Customers'),if(customers.isEmpty)const EmptyPanel('No customers yet.'),for(final u in customers)Card(child:ListTile(title:Text(str(u['name'])),subtitle:Text(str(u['email']))))],
@@ -396,7 +416,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
   body:RefreshIndicator(onRefresh:load,child:ListView(physics:const AlwaysScrollableScrollPhysics(),padding:const EdgeInsets.all(12),children:[
    if(!loaded||busy)const LinearProgressIndicator(),
    if(loaded&&preview)Padding(padding:const EdgeInsets.symmetric(vertical:6),child:Text(accountMode?'Account registration open · Bookings pending':'Read-only preview · Production activation pending',style:const TextStyle(fontSize:11,color:maroon))),
-   Text(preview?(accountMode?'Registration mode · periodic refresh':'Read-only mode · periodic refresh'):(live?'Live connection active':'Reconnecting · periodic refresh'),style:const TextStyle(fontSize:10,color:Color(0xff74665a))),
    if(error.isNotEmpty)EmptyPanel(error,icon:Icons.error_outline),
    ...pages(),
   ])),

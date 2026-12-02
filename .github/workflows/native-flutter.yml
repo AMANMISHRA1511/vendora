@@ -1,7 +1,7 @@
 name: Vedora native Android checks and APKs
 on:
   push:
-    branches: [main, simple-pandit-registration, fix/booking-activation-state]
+    branches: [main, simple-pandit-registration, fix/booking-activation-state, fix/mobile-refresh-and-booking-ux]
     paths: ['native/**', '.github/workflows/native-flutter.yml']
   workflow_dispatch:
 permissions:
@@ -42,9 +42,14 @@ jobs:
           s=s.replace('android:label="'+os.environ['APP']+'"','android:label="Vedora '+os.environ['APP'].title()+' Preview"')
           s=s.replace('<uses-permission android:name="android.permission.INTERNET"/>','<uses-permission android:name="android.permission.INTERNET"/>\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>',1)
           s=s.replace('<activity','<meta-data android:name="firebase_messaging_auto_init_enabled" android:value="false"/>\n        <meta-data android:name="firebase_analytics_collection_enabled" android:value="false"/>\n        <activity',1)
+          s=s.replace('<activity','<meta-data android:name="com.google.firebase.messaging.default_notification_channel_id" android:value="vedora_updates"/>\n        <activity',1)
           p.write_text(s)
           for p in pathlib.Path('native/android/app').glob('build.gradle*'):
               s=p.read_text().replace('minSdk = flutter.minSdkVersion','minSdk = 24').replace('minSdkVersion flutter.minSdkVersion','minSdkVersion 24')
+              if p.suffix=='.kts':
+                  s=s.replace('compileOptions {','compileOptions {\n        isCoreLibraryDesugaringEnabled = true',1)+'\n dependencies { coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4") }\n'
+              else:
+                  s=s.replace('compileOptions {','compileOptions {\n        coreLibraryDesugaringEnabled true',1)+'\n dependencies { coreLibraryDesugaring "com.android.tools:desugar_jdk_libs:2.1.4" }\n'
               p.write_text(s)
           PY
       - name: Configure optional Firebase client

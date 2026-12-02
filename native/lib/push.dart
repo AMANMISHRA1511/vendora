@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'api.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
 const firebaseConfigured=bool.fromEnvironment('FIREBASE_CONFIGURED');
 bool canEnablePush(Json cfg,String account,bool initialized)=>initialized&&account.isNotEmpty&&cfg['push_ready']==true&&!previewConfig(cfg);
@@ -18,6 +19,7 @@ class PushController {
  final void Function() refresh;
  final void Function() opened;
  final void Function(String) report;
+ final local=FlutterLocalNotificationsPlugin();
  bool initialized=false,enabled=false,disposed=false,working=false;
  String account='',registeredToken='';
  StreamSubscription<RemoteMessage>? foreground,openedSubscription;
@@ -30,8 +32,10 @@ class PushController {
    await Firebase.initializeApp();
    if(disposed)return;
    FirebaseMessaging.onBackgroundMessage(vedoraBackgroundMessage);
+   await local.initialize(const InitializationSettings(android: AndroidInitializationSettings('@mipmap/ic_launcher')),onDidReceiveNotificationResponse:(_){if(!disposed&&enabled){refresh();opened();}});
+   await local.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()?.createNotificationChannel(const AndroidNotificationChannel('vedora_updates','Vedora updates',description:'Booking, payment and message alerts',importance:Importance.high));
    initialized=true;
-   foreground=FirebaseMessaging.onMessage.listen((_) {if(!disposed&&enabled)refresh();});
+   foreground=FirebaseMessaging.onMessage.listen((message) async {if(disposed||!enabled)return;refresh();try{await local.show((message.data['alert_id']??message.messageId??DateTime.now().millisecondsSinceEpoch.toString()).hashCode & 0x7fffffff,'Vedora','You have a new update. Open the app to view it.',const NotificationDetails(android:AndroidNotificationDetails('vedora_updates','Vedora updates',channelDescription:'Booking, payment and message alerts',importance:Importance.high,priority:Priority.high)));}catch(_){if(!disposed)report('Phone notification could not be displayed.');}});
    openedSubscription=FirebaseMessaging.onMessageOpenedApp.listen((_) {if(!disposed){refresh();opened();}});
    tokenSubscription=FirebaseMessaging.instance.onTokenRefresh.listen((token) async {
     if(!disposed&&enabled&&account.isNotEmpty){try{await register(token,account);}catch(_){if(!disposed)report('Push registration needs attention.');}}
@@ -86,6 +90,7 @@ class PushController {
  }
  Future<void> disable()async{
   enabled=false;registeredToken='';
+  try{await local.cancelAll();}catch(_){}
   try{await api.storage.delete(key:preferenceKey);}catch(_){}
   if(!initialized)return;
   try{await api.call('/push/unregister',body:{});}catch(_){}
