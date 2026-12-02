@@ -61,9 +61,14 @@ void main() {
     if(!ownerApp){
       await tap(find.text('Book appointment'));
       await tap(find.byType(SimpleDialogOption).first);
-      await visible(find.byType(ChoiceChip));
-      await tap(find.byType(ChoiceChip).last);
-      await tap(find.text('Continue to details'));
+      final slot=find.byWidgetPredicate((w)=>w is ChoiceChip&&w.key is ValueKey<String>&&(w.key as ValueKey<String>).value.startsWith('slot-'));
+      await visible(find.byKey(const ValueKey('duration-60')));
+      await tester.scrollUntilVisible(slot,180,scrollable:find.byType(Scrollable).first);
+      await tap(slot.first);
+      final next=find.widgetWithText(FilledButton,'Continue to details');
+      await tester.scrollUntilVisible(next,180,scrollable:find.byType(Scrollable).first);
+      expect(tester.widget<FilledButton>(next).onPressed,isNotNull);
+      await tap(next);
       await visible(find.byType(TextFormField));
       await tester.enterText(find.byType(TextFormField).first,'Isolated Android test venue');
       await tap(find.text('Review booking'));
