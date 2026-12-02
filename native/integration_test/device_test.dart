@@ -1,0 +1,67 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:integration_test/integration_test.dart';
+import 'package:vedora_native/api.dart';
+import 'package:vedora_native/main.dart' as vedora;
+
+void main() {
+  final binding=IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  testWidgets('Sign in and navigate using an isolated backend', (tester) async {
+    expect(origin,'http://127.0.0.1:8765');
+    final seed=Api();
+    final email=ownerApp?'pandit@invalid.test':'customer@invalid.test';
+    const password='isolated-device-password';
+    final profile=object(object(await seed.call('/register',body:{
+      'role':'pandit','name':'Sample Pandit','email':'pandit@invalid.test',
+      'phone':'+919000000001','password':password,
+    }))['user']);
+    await seed.call('/pandit/profile',body:{
+      'name':'Sample Pandit','city':'Mumbai','specialty':'Ganesh Puja','bio':'Puja services',
+      'phone':'+919000000001','price':500,'public_call':true,
+    });
+    await seed.call('/admin/payment-settings',body:{'merchant_name':'Sample Pandit','allow_offline':true});
+    await seed.call('/pandit/slots',body:{'start':DateTime.now().toUtc().add(const Duration(days:5)).toIso8601String()});
+    await seed.call('/register',body:{
+      'role':'customer','name':'Sample Customer','email':'customer@invalid.test',
+      'phone':'+919000000002','password':password,'pandit_id':profile['pandit_code'],
+    });
+    await seed.logout();
+    vedora.main();
+    Future<void> visible(Finder finder) async {
+      for(var i=0;i<80 && finder.evaluate().isEmpty;i++){
+        await tester.pump(const Duration(milliseconds:150));
+        await Future<void>.delayed(const Duration(milliseconds:100));
+      }
+      expect(finder,findsWidgets);
+    }
+    Future<void> tap(Finder finder) async {
+      await visible(finder);
+      await tester.ensureVisible(finder.first);
+      await tester.tap(finder.first);
+      await tester.pump(const Duration(milliseconds:400));
+    }
+    await tap(find.byTooltip('Account'));
+    await tap(find.text('Sign in'));
+    final fields=find.byType(TextFormField);
+    await visible(fields);
+    await tester.enterText(fields.at(0),email);
+    await tester.enterText(fields.at(1),password);
+    await tap(find.text('Continue'));
+    await visible(find.text(email));
+    await binding.convertFlutterSurfaceToImage();
+    await tester.pump();
+    await binding.takeScreenshot(ownerApp?'pandit-account':'customer-account');
+    await tap(find.byType(NavigationDestination).at(0));
+    await visible(find.text(ownerApp?'Recent customers':'Puja services'));
+    await binding.takeScreenshot(ownerApp?'pandit-dashboard':'customer-home');
+    await tap(find.byType(NavigationDestination).at(1));
+    await visible(find.text(ownerApp?'Bookings & availability':'My bookings'));
+    await tap(find.byType(NavigationDestination).at(2));
+    await visible(find.text('Puja essentials').first);
+    await tap(find.byType(NavigationDestination).at(3));
+    await visible(find.text(ownerApp?'Sample Customer':'Start conversation'));
+    await tap(find.byType(NavigationDestination).at(4));
+    await tap(find.text('Sign out'));
+    await visible(find.text('Create account'));
+  });
+}

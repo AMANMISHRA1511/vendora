@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:http/http.dart' as http;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
@@ -24,7 +25,7 @@ Uri? verifierUri(Json setup){
 }
 class Api {
  final storage=const FlutterSecureStorage();
- Uri uri(String path){final u=Uri.parse(origin+'/api'+path);if(u.scheme!='https'||u.userInfo.isNotEmpty)throw StateError('A secure API origin is required.');return u;}
+ Uri uri(String path){final u=Uri.parse(origin+'/api'+path);if((u.scheme!='https'&&!(kDebugMode&&origin=='http://127.0.0.1:8765'))||u.userInfo.isNotEmpty)throw StateError('A secure API origin is required.');return u;}
  Future<Map<String,String>> headers()async{final cookie=await storage.read(key:'session');return {'Accept':'application/json','Content-Type':'application/json',if(cookie!=null)'Cookie':cookie};}
  Future<dynamic> call(String path,{Json? body,String? method})async{
   final req=http.Request(method??(body==null?'GET':'POST'),uri(path))..followRedirects=false;

@@ -91,6 +91,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
    final nextChats=session?records(await api.call('/chats')):<Json>[];
    final inbox=session?object(await api.call('/notifications')):<String,dynamic>{};
    final nextAlerts=records(inbox['items']);
+   if(ownerApp)nextAdmin['notifications']=nextAlerts;
    final nextUnread=(inbox['unread'] as num?)?.toInt()??0;
    final newAlert=inboxUser==str(nextUser['id'])&&nextUnread>unread;
    if(mounted)setState((){alerts=nextAlerts;unread=nextUnread;inboxUser=str(nextUser['id']);cfg=config;site=nextSite;user=nextUser;pandits=ps;products=pr;admin=nextAdmin;slots=nextSlots;orders=nextOrders;chats=nextChats;loaded=true;error='';});
@@ -362,7 +363,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
     ListTile(leading:const Icon(Icons.account_balance_wallet_outlined),title:const Text('Payment settings'),onTap:paymentSettings),
     const SectionTitle('Notification delivery'),
     if(records(admin['notifications']).isEmpty)const EmptyPanel('No notification records.'),
-    for(final n in records(admin['notifications']).take(20))ListTile(title:Text(str(n['channel'])),subtitle:Text(str(n['status']))),
+    for(final n in records(admin['notifications']).take(20))ListTile(title:Text(str(n['title'])),subtitle:Text(str(n['body']))),
    ],OutlinedButton(onPressed:logout,child:const Text('Sign out'))],
    if(signedIn)ListTile(
     leading:const Icon(Icons.notifications_active_outlined),
@@ -374,6 +375,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
      if(mounted)setState((){});
     }),
    ),
+   ListTile(leading:const Icon(Icons.privacy_tip_outlined),title:const Text('Privacy policy'),onTap:()async{try{if(!await launchUrl(Uri.parse(origin+'/static/privacy.html')))notify('Could not open privacy policy.');}catch(_){notify('Could not open privacy policy.');}}),
    ListTile(leading:const Icon(Icons.system_update_alt),title:const Text('Check app updates'),onTap:checkUpdate),
    ExpansionTile(title:const Text('Photography credits'),children:[FutureBuilder<String>(future:DefaultAssetBundle.of(context).loadString('assets/photos/CREDITS.txt'),builder:(ctx,s)=>Padding(padding:const EdgeInsets.all(14),child:SelectableText(s.data??'Loading credits…')))]),
   ];

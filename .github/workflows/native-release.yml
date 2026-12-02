@@ -36,6 +36,9 @@ jobs:
         run: |
           flutter create --no-pub --platforms=android --org com.vedora.nativeapp --project-name "$APP" "$RUNNER_TEMP/vedora-shell"
           cp -R "$RUNNER_TEMP/vedora-shell/android" native/android
+          mkdir -p native/android/app/src/main/res/drawable
+          cp android/app/src/main/res/drawable/vedora_icon.xml native/android/app/src/main/res/drawable/
+          sed -i 's|@mipmap/ic_launcher|@drawable/vedora_icon|g' native/android/app/src/main/AndroidManifest.xml
           python - <<'PY'
           import pathlib, os
           p=pathlib.Path('native/android/app/src/main/AndroidManifest.xml')
