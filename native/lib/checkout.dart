@@ -16,6 +16,7 @@ class _BookingPageState extends State<BookingPage>{
  late final LiveFeed feed;
  String get path=>'/pandits/'+Uri.encodeComponent(str(widget.pandit['id']))+'/slots';
  List<String> get days=>slots.map((s)=>day(s['start'])).where((d)=>d.isNotEmpty).toSet().toList()..sort();
+ int get ceremonyFee=>(object(widget.pandit['service_prices'])[widget.ceremony] as num? ?? widget.pandit['price'] as num? ?? 0).toInt();
  Json? get selected{for(final s in slots){if(str(s['id'])==selectedId)return s;}return null;}
  @override void initState(){super.initState();feed=LiveFeed(widget.api,refresh,(_){ });refresh();feed.start();}
  @override void dispose(){disposed=true;feed.stop();super.dispose();}
@@ -38,13 +39,13 @@ class _BookingPageState extends State<BookingPage>{
    final free=records(await widget.api.call(path));
    if(!mounted)return;
    if(!free.any((r)=>r['id']==s['id'])){setState(()=>error='That slot is no longer available. Choose another time.');await refresh();return;}
-   final result=await Navigator.push<bool>(context,MaterialPageRoute(builder:(_)=>CheckoutPage(api:widget.api,config:widget.config,title:widget.ceremony,total:(widget.pandit['price'] as num).toInt(),subtitle:stamp(s['start'])+'\n'+str(d['venue']),payload:{...d,'kind':'appointment','slot_id':s['id'],'ceremony':widget.ceremony,'expected_total':widget.pandit['price']})));
+   final result=await Navigator.push<bool>(context,MaterialPageRoute(builder:(_)=>CheckoutPage(api:widget.api,config:widget.config,title:widget.ceremony,total:ceremonyFee,subtitle:stamp(s['start'])+'\n'+str(d['venue']),payload:{...d,'kind':'appointment','slot_id':s['id'],'ceremony':widget.ceremony,'expected_total':ceremonyFee})));
    if(result==true&&mounted)Navigator.pop(context,true);
   }catch(e){if(mounted)setState(()=>error=e.toString());}
  }
  @override Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:const Text('Book a puja')),body:SafeArea(child:ListView(padding:const EdgeInsets.all(16),children:[
   const Text('1  Ceremony     2  Date & time     3  Details     4  Payment',style:TextStyle(color:maroon,fontSize:11,fontWeight:FontWeight.bold)),
-  const SizedBox(height:12),Card(child:ListTile(leading:const Icon(Icons.event_note,color:maroon),title:Text(widget.ceremony),subtitle:Text(str(widget.pandit['name'])),trailing:Text(money(widget.pandit['price'])))),
+  const SizedBox(height:12),Card(child:ListTile(leading:const Icon(Icons.event_note,color:maroon),title:Text(widget.ceremony),subtitle:Text(str(widget.pandit['name'])),trailing:Text(money(ceremonyFee)))),
   const SectionTitle('Select date'),if(loading)const LinearProgressIndicator(),if(error.isNotEmpty)EmptyPanel(error),
   if(days.isEmpty&&!loading)const EmptyPanel('No appointment dates are available.'),
   Wrap(spacing:8,runSpacing:8,children:[for(final d in days)ChoiceChip(label:Text(d),selected:d==selectedDate,onSelected:(_){setState((){selectedDate=d;selectedId='';});})]),
@@ -66,7 +67,7 @@ class _CheckoutPageState extends State<CheckoutPage>{
  Json manual={},details={};
  Razorpay? gateway;
  List<String> get modes=>paymentModes(widget.config).where((m)=>widget.existingOrder==null||m!='offline').toList();
- String methodLabel(String m)=>m=='online'?'Razorpay · UPI, card, net banking':m=='manual'?'Direct UPI · bank verification':'Pay later / on service';
+ String methodLabel(String m)=>m=='online'?'Razorpay · UPI, card, net banking':m=='manual'?'UPI transfer · merchant verifies receipt':'Pay later / on service';
  @override void initState(){
   super.initState();if(modes.isNotEmpty)mode=modes.first;
   if(widget.existingOrder!=null){resultId=widget.existingOrder!;busy=true;restorePayment();}
@@ -132,12 +133,11 @@ class _CheckoutPageState extends State<CheckoutPage>{
   try{if(!await launchUrl(uri,mode:LaunchMode.externalApplication))throw Exception();}catch(_){if(mounted)setState(()=>error='No compatible UPI application found. Use the merchant QR or UPI ID.');}
  }
  @override Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:const Text('Review & payment')),body:SafeArea(child:ListView(padding:const EdgeInsets.all(16),children:[
-  SectionTitle(widget.title),if(widget.subtitle.isNotEmpty)Text(widget.subtitle),
-  Card(child:ListTile(title:const Text('Total amount'),trailing:Text(money(widget.total),style:const TextStyle(color:maroon,fontSize:22,fontWeight:FontWeight.bold)))),
+  Card(color:Colors.white,child:Padding(padding:const EdgeInsets.all(18),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[const Row(children:[Icon(Icons.receipt_long_outlined,color:maroon),SizedBox(width:8),Text('PAYMENT SUMMARY',style:TextStyle(fontWeight:FontWeight.bold,letterSpacing:1,fontSize:11))]),const SizedBox(height:16),Text(widget.title,style:const TextStyle(fontSize:20,fontWeight:FontWeight.w600)),if(widget.subtitle.isNotEmpty)Text(widget.subtitle),const Divider(height:28),const Text('Order total'),Text(money(widget.total),style:const TextStyle(color:maroon,fontSize:32,fontWeight:FontWeight.bold))]))),
   if(!attempted)...[
    const SectionTitle('Payment method'),
    if(modes.isEmpty)const EmptyPanel('No payment method is enabled. Production checkout is unavailable.'),
-   for(final m in modes)RadioListTile<String>(value:m,groupValue:mode,onChanged:(v)=>setState(()=>mode=v??''),title:Text(methodLabel(m))),
+   for(final m in modes)Card(color:Colors.white,child:RadioListTile<String>(value:m,groupValue:mode,onChanged:busy?null:(v)=>setState(()=>mode=v??''),secondary:Icon(m=='online'?Icons.credit_card:m=='manual'?Icons.qr_code_scanner:Icons.calendar_today_outlined,color:maroon),title:Text(methodLabel(m)),subtitle:Text(m=='online'?'Hosted Razorpay checkout':m=='manual'?'Pay in your UPI app; receipt is checked by the merchant':'Pay according to merchant terms'))),
    if(mode!='offline'&&mode.isNotEmpty&&widget.existingOrder==null)DropdownButtonFormField<String>(initialValue:choice,decoration:const InputDecoration(labelText:'Payment amount'),items:[const DropdownMenuItem(value:'full',child:Text('Full payment')),DropdownMenuItem(value:'advance',child:Text('Advance ('+str(widget.config['advance_percent'])+'%)'))],onChanged:(v)=>setState(()=>choice=v??'full')),
    const Text('Booking updates appear in your free Vedora notification inbox. WhatsApp sharing is optional.'),
    const Text('Only the server can confirm a payment. An order can remain pending until its payment is verified.'),
@@ -146,13 +146,9 @@ class _CheckoutPageState extends State<CheckoutPage>{
   if(busy)const LinearProgressIndicator(),
   if(error.isNotEmpty)EmptyPanel(error,icon:Icons.info_outline),
   if(resultId.isNotEmpty)...[
-   const SectionTitle('Order status'),Text('Reference: '+resultId),Text('Status: '+status),
-   if(details.isNotEmpty)Text('Payment: '+str(details['payment_status'])+' · Paid '+money(details['paid'])+' · Balance '+money(details['balance'])),
+   const SectionTitle('Order status'),Card(color:Colors.white,child:Padding(padding:const EdgeInsets.all(16),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Row(children:[Icon(status=='confirmed'?Icons.check_circle_outline:Icons.schedule,color:maroon),const SizedBox(width:8),Expanded(child:Text(status=='confirmed'?'Booking confirmed':status=='pending'?'Awaiting payment verification':status.replaceAll('_',' '),style:const TextStyle(fontWeight:FontWeight.bold,fontSize:16)))]),const SizedBox(height:12),const Text('Order reference'),SelectableText(resultId,style:const TextStyle(fontSize:12)),if(details.isNotEmpty)...[const Divider(),Text('Payment status: '+str(details['payment_status'])),Text('Paid '+money(details['paid'])+' · Balance '+money(details['balance']))]]))),
    if(manual.isNotEmpty)...[
-    const SectionTitle('Pay via UPI'),Text('Amount: '+money(manual['amount'])),
-    if(str(manual['upi_id']).isNotEmpty)...[SelectableText(str(manual['upi_id'])),FilledButton(onPressed:openUpi,child:const Text('Open UPI app'))],
-    qr(),const Text('Payment is not confirmed until the owner checks the bank transaction.'),
-    FilledButton(onPressed:busy?null:manualReference,child:const Text('Submit bank reference')),
+    const SectionTitle('Pay by UPI'),Card(color:Colors.white,child:Padding(padding:const EdgeInsets.all(16),child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[const Text('Pay to merchant'),Text(str(manual['merchant_name'],'Vedora'),style:const TextStyle(fontSize:18,fontWeight:FontWeight.bold)),Text(money(manual['amount']),style:const TextStyle(fontSize:28,fontWeight:FontWeight.bold,color:maroon)),if(str(manual['upi_id']).isNotEmpty)...[const SizedBox(height:8),SelectableText(str(manual['upi_id'])),const SizedBox(height:12),FilledButton.icon(onPressed:busy?null:openUpi,icon:const Icon(Icons.account_balance_wallet_outlined),label:const Text('Continue to UPI app'))],qr(),const Divider(),const Text('Already paid? Submit the bank reference. This is a manual transfer, not instant gateway verification.'),const SizedBox(height:12),OutlinedButton(onPressed:busy?null:manualReference,child:const Text('Submit UPI reference'))]))),
    ],
    OutlinedButton(onPressed:busy?null:()async{try{await refreshOrder();}catch(e){if(mounted)setState(()=>error=e.toString());}},child:const Text('Refresh order status')),
   ],
