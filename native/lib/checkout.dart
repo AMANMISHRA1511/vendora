@@ -132,7 +132,7 @@ class _CheckoutPageState extends State<CheckoutPage>{
   final uri=Uri(scheme:'upi',host:'pay',queryParameters:{'pa':str(manual['upi_id']),'pn':str(manual['merchant_name']),'am':((manual['amount'] as num)/100).toStringAsFixed(2),'cu':'INR'});
   try{if(!await launchUrl(uri,mode:LaunchMode.externalApplication))throw Exception();}catch(_){if(mounted)setState(()=>error='No compatible UPI application found. Use the merchant QR or UPI ID.');}
  }
- @override Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:const Text('Review & payment')),body:SafeArea(child:ListView(padding:const EdgeInsets.all(16),children:[
+ @override Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:const Text('Review & payment')),bottomNavigationBar:!attempted?SafeArea(child:Padding(padding:const EdgeInsets.fromLTRB(16,8,16,12),child:FilledButton(onPressed:modes.isEmpty||busy?null:submit,child:const Text('Confirm & continue')))):null,body:SafeArea(child:ListView(padding:const EdgeInsets.all(16),children:[
   Card(color:Colors.white,child:Padding(padding:const EdgeInsets.all(18),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[const Row(children:[Icon(Icons.receipt_long_outlined,color:maroon),SizedBox(width:8),Text('PAYMENT SUMMARY',style:TextStyle(fontWeight:FontWeight.bold,letterSpacing:1,fontSize:11))]),const SizedBox(height:16),Text(widget.title,style:const TextStyle(fontSize:20,fontWeight:FontWeight.w600)),if(widget.subtitle.isNotEmpty)Text(widget.subtitle),const Divider(height:28),const Text('Order total'),Text(money(widget.total),style:const TextStyle(color:maroon,fontSize:32,fontWeight:FontWeight.bold))]))),
   if(!attempted)...[
    const SectionTitle('Payment method'),
@@ -141,7 +141,7 @@ class _CheckoutPageState extends State<CheckoutPage>{
    if(mode!='offline'&&mode.isNotEmpty&&widget.existingOrder==null)DropdownButtonFormField<String>(initialValue:choice,decoration:const InputDecoration(labelText:'Payment amount'),items:[const DropdownMenuItem(value:'full',child:Text('Full payment')),DropdownMenuItem(value:'advance',child:Text('Advance ('+str(widget.config['advance_percent'])+'%)'))],onChanged:(v)=>setState(()=>choice=v??'full')),
    const Text('Booking updates appear in your free Vedora notification inbox. WhatsApp sharing is optional.'),
    const Text('Only the server can confirm a payment. An order can remain pending until its payment is verified.'),
-   const SizedBox(height:14),FilledButton(onPressed:modes.isEmpty||busy?null:submit,child:const Text('Confirm & continue')),
+   const SizedBox(height:14),
   ],
   if(busy)const LinearProgressIndicator(),
   if(error.isNotEmpty)EmptyPanel(error,icon:Icons.info_outline),
