@@ -125,6 +125,7 @@ def init_db():
     CREATE TABLE IF NOT EXISTS site_profile(id INTEGER PRIMARY KEY CHECK(id=1),photo TEXT NOT NULL DEFAULT '');
     CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),expires INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS slots(id TEXT PRIMARY KEY,pandit_id TEXT NOT NULL REFERENCES users(id),start INTEGER NOT NULL,end INTEGER NOT NULL,reserved_by TEXT,UNIQUE(pandit_id,start),CHECK(end>start));
+    CREATE TABLE IF NOT EXISTS availability_rules(pandit_id TEXT PRIMARY KEY REFERENCES users(id),days TEXT NOT NULL,opening INTEGER NOT NULL,closing INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS products(id TEXT PRIMARY KEY,name TEXT NOT NULL,description TEXT NOT NULL,contents TEXT NOT NULL,price INTEGER NOT NULL CHECK(price>=0),stock INTEGER NOT NULL CHECK(stock>=0),art TEXT NOT NULL DEFAULT 'puja',active INTEGER NOT NULL DEFAULT 1);
     CREATE TABLE IF NOT EXISTS orders(id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),kind TEXT NOT NULL CHECK(kind IN ('appointment','product')),slot_id TEXT REFERENCES slots(id),status TEXT NOT NULL,mode TEXT NOT NULL,total INTEGER NOT NULL,expires INTEGER,created INTEGER NOT NULL,phone TEXT NOT NULL,notify INTEGER NOT NULL,address TEXT NOT NULL DEFAULT '',razorpay_order TEXT UNIQUE,payment_id TEXT UNIQUE);
     CREATE TABLE IF NOT EXISTS items(order_id TEXT REFERENCES orders(id),product_id TEXT REFERENCES products(id),name TEXT NOT NULL,price INTEGER NOT NULL,qty INTEGER NOT NULL CHECK(qty>0),PRIMARY KEY(order_id,product_id));
@@ -636,14 +637,51 @@ def pandits(req:Request):
         if PRELAUNCH:return []
         expire(c)
         return rows(c,'SELECT u.id,u.name,u.city,u.specialty,u.bio,u.price,u.demo,CASE WHEN u.public_call=1 THEN u.phone ELSE NULL END AS phone,(SELECT count(*) FROM slots s WHERE s.pandit_id=u.id AND s.start>? AND s.reserved_by IS NULL) AS free_slots FROM users u WHERE u.role IN ("pandit","admin") AND u.active=1 AND u.price>0 ORDER BY CASE WHEN u.role="admin" THEN 0 ELSE 1 END,u.name',(now(),))
+DURATIONS=(15,30,45,60,90,120,180)
+def rule_slots(c,provider,duration):
+    rule=one(c,'SELECT * FROM availability_rules WHERE pandit_id=?',(provider,))
+    if not rule:return []
+    days=json.loads(rule['days']);today=datetime.now(IST).date()
+    result=[]
+    occupied=rows(c,'SELECT start,end FROM slots WHERE pandit_id=? AND reserved_by IS NOT NULL AND end>?',(provider,now()))
+    for offset in range(30):
+        date=today+timedelta(days=offset)
+        if date.weekday() not in days:continue
+        midnight=datetime.combine(date,datetime.min.time(),tzinfo=IST)
+        for minute in range(rule['opening'],rule['closing']-duration+1,15):
+            start=int((midnight+timedelta(minutes=minute)).timestamp());end=start+duration*60
+            if start<=now() or any(x['start']<end and x['end']>start for x in occupied):continue
+            result.append({'id':f'rule:{start}:{duration}','start':start,'end':end})
+    return result
+
+@app.get('/api/pandit/availability')
+def get_availability(req:Request):
+    with transaction() as c:
+        u=me(req,c,('pandit','admin'))
+        rule=one(c,'SELECT * FROM availability_rules WHERE pandit_id=?',(u['id'],))
+        return {'days':json.loads(rule['days']),'opening':rule['opening'],'closing':rule['closing']} if rule else {}
+
+@app.put('/api/pandit/availability')
+def put_availability(req:Request,data:dict):
+    days=data.get('days');opening=data.get('opening');closing=data.get('closing')
+    if not isinstance(days,list) or not days or any(type(d)!=int or d not in range(7) for d in days) or type(opening)!=int or type(closing)!=int or not 0<=opening<closing<=1440:fail(400,'Choose valid working days and hours.')
+    with transaction(True) as c:
+        u=me(req,c,('pandit','admin'))
+        c.execute('INSERT INTO availability_rules(pandit_id,days,opening,closing) VALUES(?,?,?,?) ON CONFLICT(pandit_id) DO UPDATE SET days=excluded.days,opening=excluded.opening,closing=excluded.closing',(u['id'],json.dumps(sorted(set(days))),opening,closing))
+    return {'ok':True}
+
 @app.get('/api/pandits/{id}/slots')
-def slots(id:str,req:Request):
+def slots(id:str,req:Request,duration:int=60):
+    if duration not in DURATIONS:fail(400,'Unsupported appointment duration.')
     with transaction(True) as c:
         customer=me(req,c,optional=True)
         if customer and customer['role']=='customer':
             provider=linked_pandit(c,customer['id'])
             if not provider or provider['id']!=id:return []
         expire(c)
+        if one(c,'SELECT pandit_id FROM availability_rules WHERE pandit_id=?',(id,)):
+            active=one(c,'SELECT id FROM users WHERE id=? AND active=1 AND price>0 AND role IN ("pandit","admin")',(id,))
+            return rule_slots(c,id,duration) if active else []
         return rows(c,'SELECT s.id,s.start,s.end FROM slots s JOIN users u ON u.id=s.pandit_id WHERE s.pandit_id=? AND s.start>? AND s.reserved_by IS NULL AND u.active=1 AND u.role IN ("pandit","admin") AND u.price>0 ORDER BY s.start',(id,now()))
 @app.get('/api/products')
 def products(req:Request):
@@ -716,10 +754,23 @@ def create_order(req:Request,data:dict):
         if mode=='offline' and not cfg['allow_offline']:fail(400,'Pay later is not enabled.')
         if kind=='appointment':
             slot_id=field(data,'slot_id',1,64)
+            if slot_id.startswith('rule:'):
+                try:
+                    _,start_text,duration_text=slot_id.split(':');start=int(start_text);duration=int(duration_text)
+                except ValueError:fail(400,'Invalid appointment slot.')
+                if duration not in DURATIONS or not any(x['id']==slot_id for x in rule_slots(c,merchant['id'],duration)):fail(409,'This time is no longer available.')
+                end=start+duration*60
+                existing=one(c,'SELECT id,end,reserved_by FROM slots WHERE pandit_id=? AND start=?',(merchant['id'],start))
+                if existing:
+                    if existing['reserved_by'] or existing['end']!=end:fail(409,'Choose another appointment time.')
+                    slot_id=existing['id']
+                else:
+                    slot_id=uid();c.execute('INSERT INTO slots VALUES(?,?,?,?,NULL)',(slot_id,merchant['id'],start,end))
             s=one(c,'SELECT s.*,u.price,u.active,u.role FROM slots s JOIN users u ON u.id=s.pandit_id WHERE s.id=? AND s.start>?',(slot_id,created))
             if not s or s['role'] not in ('pandit','admin') or s['price']<=0 or s['reserved_by'] or not s['active']:fail(409,'This slot is no longer available. Choose another time.')
             provider=linked_pandit(c,u['id'])
             if not provider or provider['id']!=s['pandit_id']:fail(403,'Choose a slot with your linked Pandit.')
+            if one(c,'SELECT id FROM slots WHERE pandit_id=? AND id<>? AND reserved_by IS NOT NULL AND start<? AND end>?',(s['pandit_id'],slot_id,s['end'],s['start'])):fail(409,'This time overlaps a reserved appointment.')
             total=s['price']
             ceremony=field(data,'ceremony',2,80) if data.get('ceremony') else 'Personal appointment'
             if data.get('ceremony'):
