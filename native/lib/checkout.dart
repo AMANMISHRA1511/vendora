@@ -26,7 +26,7 @@ class _BookingPageState extends State<BookingPage>{
   if(loading){queued=true;return;}
   setState(()=>loading=true);
   try{final requested=duration;final fresh=records(await widget.api.call(path));if(!mounted||requested!=duration)return;setState((){
-   slots=fresh;error='';
+   slots=fresh.where((s)=>s['start'] is num&&s['end'] is num&&(s['end']-s['start'])==requested*60).toList();error='';
    if(!days.contains(selectedDate))selectedDate=days.isEmpty?'':days.first;
    if(!slots.any((s)=>s['id']==selectedId&&day(s['start'])==selectedDate))selectedId='';
   });}catch(e){if(mounted)setState(()=>error=e.toString());}
@@ -47,15 +47,15 @@ class _BookingPageState extends State<BookingPage>{
  @override Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:const Text('Book a puja')),body:SafeArea(child:ListView(padding:const EdgeInsets.all(16),children:[
   const Text('1  Ceremony     2  Date & time     3  Details     4  Payment',style:TextStyle(color:maroon,fontSize:11,fontWeight:FontWeight.bold)),
   const SizedBox(height:12),Card(child:ListTile(leading:const Icon(Icons.event_note,color:maroon),title:Text(widget.ceremony),subtitle:Text(str(widget.pandit['name'])),trailing:Text(money(ceremonyFee)))),
-  const SectionTitle('Appointment duration'),Wrap(spacing:8,children:[for(final n in [15,30,45,60,90,120,180])ChoiceChip(label:Text('$n min'),selected:duration==n,onSelected:(_){if(duration==n)return;setState((){duration=n;slots=[];selectedId='';});refresh();})]),
+  const SectionTitle('Appointment duration'),Wrap(spacing:8,children:[for(final n in [15,30,45,60,90,120,180])ChoiceChip(key:ValueKey('duration-$n'),label:Text('$n min'),selected:duration==n,onSelected:(_){if(duration==n)return;setState((){duration=n;slots=[];selectedId='';});refresh();})]),
   const SectionTitle('Select date'),if(loading)const LinearProgressIndicator(),if(error.isNotEmpty)EmptyPanel(error),
   if(days.isEmpty&&!loading)const EmptyPanel('No appointment dates are available.'),
   Wrap(spacing:8,runSpacing:8,children:[for(final d in days)ChoiceChip(label:Text(d),selected:d==selectedDate,onSelected:(_){setState((){selectedDate=d;selectedId='';});})]),
   const SectionTitle('Available times · IST'),
-  Wrap(spacing:8,runSpacing:8,children:[for(final s in slots.where((s)=>day(s['start'])==selectedDate&&s['end'] is num&&s['start'] is num&&(s['end']-s['start'])==duration*60))ChoiceChip(label:Text(stamp(s['start']).substring(11)),selected:s['id']==selectedId,onSelected:(_){setState(()=>selectedId=str(s['id']));})]),
+  Wrap(spacing:8,runSpacing:8,children:[for(final s in slots.where((s)=>day(s['start'])==selectedDate&&s['end'] is num&&s['start'] is num&&(s['end']-s['start'])==duration*60))ChoiceChip(key:ValueKey('slot-'+str(s['id'])),label:Text(stamp(s['start']).substring(11)),selected:s['id']==selectedId,onSelected:(_){setState(()=>selectedId=str(s['id']));})]),
   if(slots.isEmpty&&!loading)const EmptyPanel('The owner has not added any free time slots.'),
   const SizedBox(height:18),const Text('The server checks availability again at confirmation. Selecting a time does not hold it yet.'),
-  const SizedBox(height:12),FilledButton(onPressed:selected==null||loading?null:details,child:const Text('Continue to details')),
+  const SizedBox(height:12),FilledButton(onPressed:selected==null?null:details,child:const Text('Continue to details')),
   TextButton(onPressed:refresh,child:const Text('Refresh availability')),
  ])));
 }
