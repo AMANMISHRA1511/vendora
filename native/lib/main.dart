@@ -310,7 +310,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
   try{
    final v=object(await api.call('/app-version?audience='+(ownerApp?'pandit':'customer')));
    final u=Uri.tryParse(str(v['store_url']));
-   if(v['native_version_code'] is num&&v['native_version_code']>11&&u!=null&&u.scheme=='https'&&(u.host=='uptodown.com'||u.host.endsWith('.uptodown.com')||u.host=='play.google.com')){await launchUrl(u,mode:LaunchMode.externalApplication);}
+   if(v['native_version_code'] is num&&v['native_version_code']>12&&u!=null&&u.scheme=='https'&&(u.host=='uptodown.com'||u.host.endsWith('.uptodown.com')||u.host=='play.google.com')){await launchUrl(u,mode:LaunchMode.externalApplication);}
    else{notify('No newer published native version is configured.');}
   }catch(e){notify('Could not check for updates.');}
  }
