@@ -79,7 +79,7 @@ class PushController {
    await f.setAutoInitEnabled(true);
    final token=await deviceToken(f);
    if(token!=null&&token.isNotEmpty)await register(token,target);else enabled=false;
-  }catch(_){if(!disposed)report('Push registration unavailable. Live inbox remains available.');}
+  }catch(_){enabled=false;registeredToken='';if(!disposed)report('Push registration unavailable. Live inbox remains available.');}
   finally{working=false;}
  }
  Future<bool> enable(Json cfg,String nextAccount)async{
@@ -91,6 +91,7 @@ class PushController {
    final permission=await f.requestPermission(alert:true,badge:true,sound:true);
    if(permission.authorizationStatus!=AuthorizationStatus.authorized&&permission.authorizationStatus!=AuthorizationStatus.provisional)return false;
    if(disposed||account!=nextAccount)return false;
+   await api.storage.write(key:preferenceKey,value:nextAccount);
    enabled=true;
    await f.setAutoInitEnabled(true);
    final token=await deviceToken(f);
@@ -99,8 +100,12 @@ class PushController {
    if(disposed||registeredToken!=token)throw StateError('Device registration incomplete');
    await api.storage.write(key:preferenceKey,value:nextAccount);
    return true;
-  }catch(_){enabled=false;registeredToken='';await api.storage.delete(key:preferenceKey);return false;}
+  }catch(_){enabled=false;registeredToken='';return false;}
   finally{working=false;}
+ }
+ Future<void> test()async{
+  if(!enabled||registeredToken.isEmpty)throw StateError('Enable phone notifications first.');
+  await api.call('/push/test',body:{});
  }
  Future<void> disable()async{
   enabled=false;registeredToken='';
