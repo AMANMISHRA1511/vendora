@@ -224,6 +224,24 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
   final result=await Navigator.push<bool>(context,MaterialPageRoute(builder:(_)=>CheckoutPage(api:api,config:cfg,title:'Outstanding balance',total:(o['balance'] as num).toInt(),payload:const {},existingOrder:str(o['id']))));
   if(result==true&&mounted)await load();
  }
+ Future<void> regularAvailability()async{
+  if(!await requireAccount())return;
+  Json rule={};
+  if(!await run(()async{rule=object(await api.call('/pandit/availability'));})||!mounted)return;
+  final days=<int>{...((rule['days'] as List?)?.whereType<int>()??[0,1,2,3,4,5,6])};
+  var opening=(rule['opening'] as num?)?.toInt()??420,closing=(rule['closing'] as num?)?.toInt()??1200;
+  String label(int n)=>n==1440?'12:00 AM (next day)':TimeOfDay(hour:n~/60,minute:n%60).format(context);
+  final data=await showModalBottomSheet<Json>(context:context,isScrollControlled:true,useSafeArea:true,builder:(ctx)=>StatefulBuilder(builder:(ctx,update)=>Padding(padding:const EdgeInsets.all(20),child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+   Text('Regular availability',style:Theme.of(ctx).textTheme.titleLarge),
+   const Text('Set once. Available times repeat each week. Existing reservations stay unchanged.'),
+   Wrap(spacing:8,children:[for(var i=0;i<7;i++)FilterChip(label:Text(['Mon','Tue','Wed','Thu','Fri','Sat','Sun'][i]),selected:days.contains(i),onSelected:(v)=>update((){if(v){days.add(i);}else{days.remove(i);}}))]),
+   ListTile(title:const Text('Opening time (IST)'),subtitle:Text(label(opening)),onTap:()async{final t=await showTimePicker(context:ctx,initialTime:TimeOfDay(hour:opening~/60,minute:opening%60));if(t!=null&&ctx.mounted)update(()=>opening=t.hour*60+t.minute);}),
+   ListTile(title:const Text('Closing time (IST)'),subtitle:Text(label(closing)),onTap:()async{final t=await showTimePicker(context:ctx,initialTime:TimeOfDay(hour:(closing~/60)%24,minute:closing%60));if(t!=null&&ctx.mounted)update(()=>closing=t.hour*60+t.minute==0?1440:t.hour*60+t.minute);}),
+   FilledButton(onPressed:days.isEmpty||closing<=opening?null:()=>Navigator.pop(ctx,{'days':days.toList(),'opening':opening,'closing':closing}),child:const Text('Save regular availability')),
+  ]))))));
+  if(data==null||!mounted)return;
+  if(await run(()async{await api.call('/pandit/availability',method:'PUT',body:data);notify('Regular availability saved');}))await load();
+ }
  Future<void> addSlot([Json? existing])async{
   if(!await requireAccount()||!mounted)return;
   final now=DateTime.now().toUtc().add(const Duration(hours:5,minutes:30));
@@ -382,7 +400,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
   if(tab==0)return ownerApp?ownerHome():customerHome();
   if(tab==1)return [
    SectionTitle(ownerApp?'Bookings & availability':'My bookings'),
-   if(ownerApp)FilledButton.icon(onPressed:addSlot,icon:const Icon(Icons.add),label:const Text('Add availability')),
+   if(ownerApp)...[FilledButton.icon(onPressed:regularAvailability,icon:const Icon(Icons.event_repeat),label:const Text('Regular availability')),OutlinedButton.icon(onPressed:()=>addSlot(),icon:const Icon(Icons.add),label:const Text('Add individual slot'))],
    if(!signedIn)const EmptyPanel('Sign in to view your bookings.'),
    if(signedIn&&orders.isEmpty)const EmptyPanel('No bookings yet.'),
    for(final o in orders)...[orderTile(o,trailing:!ownerApp&&o['balance'] is num&&o['balance']>0&&['confirmed','pending'].contains(o['status'])?TextButton(onPressed:()=>payBalance(o),child:const Text('Pay balance')):null),if(!ownerApp&&o['kind']=='appointment')Align(alignment:Alignment.centerRight,child:TextButton.icon(onPressed:()=>repeatBooking(o),icon:const Icon(Icons.repeat),label:const Text('Book again')))],
