@@ -32,7 +32,7 @@ def send(token,alert_id):
     cred=credentials(os.environ['FIREBASE_SERVICE_ACCOUNT_JSON'])
     with AuthorizedSession(cred) as session:
         r=session.post('https://fcm.googleapis.com/v1/projects/'+project+'/messages:send',json={
-            'message':{'token':token,'notification':{'title':'Vedora','body':'You have a new update. Open the app to view it.'},'data':{'alert_id':alert_id},'android':{'priority':'HIGH','notification':{'tag':alert_id}}}
+            'message':{'token':token,'notification':{'title':'Vedora','body':'You have a new update. Open the app to view it.'},'data':{'alert_id':alert_id},'android':{'priority':'HIGH','notification':{'tag':alert_id,'channel_id':'vedora_updates','sound':'default'}},'apns':{'headers':{'apns-push-type':'alert','apns-priority':'10'},'payload':{'aps':{'sound':'default'}}}}
         },timeout=12)
         if r.status_code==404:
             try:
