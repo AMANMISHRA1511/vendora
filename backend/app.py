@@ -46,6 +46,8 @@ if os.getenv('REQUIRE_DATABASE_URL', '0') == '1' and not DATABASE_URL:
     raise RuntimeError('DATABASE_URL is required; refusing ephemeral database.')
 
 def env(k): return os.getenv(k, '').strip()
+def multi_pandit():return env('VEDORA_MULTI_PANDIT')=='1'
+
 def accounts_only():
     return bool(PRELAUNCH and SECURE_COOKIE and DATABASE_URL
                 and env('STAGING_MODE') != '1' and env('DEMO_MODE') != '1'
@@ -162,7 +164,7 @@ def init_db():
         elif not STAGING:
             if one(c,'SELECT id FROM users WHERE demo=1 OR email LIKE ? OR email LIKE ?',('%@example.test','%@vedora.demo')):
                 raise RuntimeError('Production requires a clean database; test accounts are present.')
-            if not one(c,'SELECT id FROM users WHERE role="admin"') and len(env('OWNER_SETUP_TOKEN'))<32:
+            if not multi_pandit() and not one(c,'SELECT id FROM users WHERE role="admin"') and len(env('OWNER_SETUP_TOKEN'))<32:
                 raise RuntimeError('Configure a private OWNER_SETUP_TOKEN (32+ characters) for verified owner registration.')
     if removed is not None:
         logging.getLogger('vedora.cleanup').warning('Staging fixture cleanup committed; removed row counts: %s',removed)
@@ -1034,6 +1036,7 @@ def public_photo():
 
 @app.get('/api/owner/setup')
 def owner_setup():
+    if multi_pandit():return {'available':False,'kyc_ready':False,'offline_review':False,'verification_url':'','identity_methods':[],'prelaunch':PRELAUNCH}
     with transaction() as c:
         ready=(not STAGING or prelaunch_owner_onboarding()) and kyc_configured(env('OWNER_KYC_RECEIPT_SECRET'),env('OWNER_KYC_AUDIENCE'),env('OWNER_KYC_START_URL'),offline=env('OWNER_KYC_MODE')=='offline')
         registered=bool(one(c,'SELECT v.owner_id FROM owner_verification v JOIN users u ON u.id=v.owner_id WHERE u.role="admin" AND u.active=1'))
@@ -1042,6 +1045,7 @@ def owner_setup():
 
 @app.post('/api/owner/register')
 def owner_register(data:dict):
+    if multi_pandit():fail(403,'Public platform administrator registration is closed.')
     token=env('OWNER_SETUP_TOKEN')
     if (STAGING and not prelaunch_owner_onboarding()) or len(token)<32 or not hmac.compare_digest(str(data.get('setup_token','')),token):fail(403,'Owner registration requires a private setup invitation.')
     if set(data)-{'setup_token','name','email','password','phone','city','specialty','price','verification_receipt'}:
@@ -1176,7 +1180,7 @@ def release_readiness():
     with transaction() as c:
         owner=site_owner(c)
         recorded=bool(owner and one(c,'SELECT owner_id FROM owner_verification WHERE owner_id=?',(owner['id'],)))
-        return {'verified_owner':bool(not STAGING and recorded),'owner_identity_recorded':recorded,'secure_cookies':SECURE_COOKIE,'firebase_credentials_configured':push_configured(),'database_confirmation_recorded':env('PRODUCTION_DATABASE_CONFIRMED')=='1','production_database_confirmed':bool(not STAGING and DATABASE_URL and env('PRODUCTION_DATABASE_CONFIRMED')=='1')}
+        return {'multi_pandit':multi_pandit(),'live_connected':broker.connected,'merchant_scoped_checkout':bool(multi_pandit() and not STAGING),'public_admin_registration':False,'verified_owner':bool(not STAGING and recorded),'owner_identity_recorded':recorded,'secure_cookies':SECURE_COOKIE,'firebase_credentials_configured':push_configured(),'database_confirmation_recorded':env('PRODUCTION_DATABASE_CONFIRMED')=='1','production_database_confirmed':bool(not STAGING and DATABASE_URL and env('PRODUCTION_DATABASE_CONFIRMED')=='1')}
 
 @app.get('/api/app-version')
 def app_version(audience:str='customer'):

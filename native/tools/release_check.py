@@ -34,6 +34,12 @@ def missing(health,config,site,setup,readiness):
       'No paid SMS/WhatsApp':config.get('paid_sms') is False and config.get('paid_whatsapp') is False,
       'Secure production configuration':readiness.get('secure_cookies') is True and readiness.get('production_database_confirmed') is True,
     }
+    if readiness.get('multi_pandit') is True:
+        # No global owner, merchant account or recipient is provisioned by public signup.
+        del checks['Verified owner'],checks['Identity provider'],checks['Configured payment method']
+        checks['Administrator signup closed']=setup.get('available') is False and readiness.get('public_admin_registration') is False
+        checks['Merchant-scoped checkout']=readiness.get('merchant_scoped_checkout') is True and config.get('gateway_test') is False
+        checks['PostgreSQL live events']=readiness.get('live_connected') is True
     return [name for name,ok in checks.items() if not ok]
 
 def main():

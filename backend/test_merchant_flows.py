@@ -14,6 +14,7 @@ import app as m
 assert os.environ.get('VEDORA_CI_TEST_DB')=='1'
 assert m.DATABASE_URL.startswith('postgresql://vedora_test:disposable_ci_database@127.0.0.1:')
 assert not m.STAGING
+os.environ['VEDORA_MULTI_PANDIT']='1'
 m.init_db()
 
 def ok(response):
@@ -26,6 +27,10 @@ def signup(role,name,code=''):
         'phone':'+919000000001','password':'ci-only-password','pandit_id':code}))['user']
     return client,user
 
+anonymous=TestClient(m.app)
+assert ok(anonymous.get('/api/owner/setup'))['available'] is False
+assert anonymous.post('/api/owner/register',json={}).status_code==403
+assert anonymous.post('/api/register',json={'role':'admin'}).status_code==403
 a,provider=signup('pandit','MerchantA')
 b,other=signup('pandit','MerchantB')
 x,customer=signup('customer','CustomerX',provider['pandit_code'])

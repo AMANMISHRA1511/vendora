@@ -315,7 +315,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
   return [
    DevotionalHero(admin:true,name:signedIn?str(user['name'],'Pandit Ji'):'Pandit Ji',action:addSlot),
    const SizedBox(height:10),
-   if(!signedIn)const EmptyPanel('Sign in or verify your identity to activate your private workspace.',icon:Icons.lock_outline),
+   if(!signedIn)const EmptyPanel('Sign in or create your Pandit account to manage appointments.',icon:Icons.lock_outline),
    Row(children:[MetricCard('Today’s appointments',signedIn?todays.length.toString():'—',Icons.calendar_month,const Color(0xffffecd0)),MetricCard('Verified earnings · all time',signedIn?money(metrics['paid']):'—',Icons.payments_outlined,const Color(0xffffe3b5))]),
    Row(children:[MetricCard('Confirmed bookings',signedIn?str(metrics['bookings'],'0'):'—',Icons.event_available,const Color(0xfff4eefb)),MetricCard('Customers',signedIn?customers.length.toString():'—',Icons.people_outline,const Color(0xffedf7ed))]),
    const SectionTitle('Quick actions'),

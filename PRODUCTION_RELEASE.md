@@ -31,6 +31,10 @@ The default pre-launch lock still rejects all business writes. Once an authorize
 Direct UPI is an alternative to Razorpay. The release check accepts a configured UPI ID or QR, but real bank receipt verification and controlled transaction testing are still required. Never approve a reference alone. The prelaunch lock remains mandatory until authorized activation.
 
 
+## Multi-Pandit deployment
+
+Set VEDORA_MULTI_PANDIT=1 for the shared Vedora platform. Customer and Pandit accounts register normally. The privileged global-owner signup route is closed. The release workflow checks connected PostgreSQL live events, merchant-scoped checkout, secure cookies, durable storage and Firebase delivery configuration. No global KYC receipt is required. Each Pandit explicitly configures their own UPI/QR or pay-later terms. Earlier single-owner instructions above apply only to the separate single-owner deployment mode.
+
 ## Vedora 0.6.0 store submission draft
 
 **Vedora Customer** · Lifestyle. Register with your Pandit’s invitation code to view their puja services, available times and products. Review fees, enter the ceremony address, track orders and message your Pandit. Payment methods depend on the linked merchant. Direct UPI references await bank verification.
