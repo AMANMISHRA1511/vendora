@@ -33,7 +33,7 @@ class Api {
   if(body!=null)req.body=jsonEncode(body);
   final c=http.Client();
   try{
-   final r=await http.Response.fromStream(await c.send(req)).timeout(Duration(seconds:req.method=='GET'?65:30));
+   final r=await c.send(req).then(http.Response.fromStream).timeout(Duration(seconds:req.method=='GET'?65:30));
    if(r.statusCode>=300){
     dynamic detail;try{detail=jsonDecode(r.body)['detail'];}catch(_){}
     throw Exception(detail is String?detail:'Request failed ('+r.statusCode.toString()+')');

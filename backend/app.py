@@ -502,7 +502,7 @@ def link_pandit(c,customer_id,code):
     if not one(c,'SELECT id FROM users WHERE id=? AND role IN ("admin","pandit") AND active=1',(code,)):
         fail(400,'Enter the code shared by your Pandit.')
     c.execute('INSERT INTO customer_pandits(customer_id,pandit_id) VALUES(?,?)',(customer_id,code))
-    if not STAGING:app_alert(c,code,'link:'+customer_id,'customer','New customer','A customer linked their account to you.',customer_id)
+    app_alert(c,code,'link:'+customer_id,'customer','New customer','A customer linked their account to you.',customer_id)
 
 @app.post('/api/customer/pandit')
 def choose_pandit(req:Request,data:dict):
@@ -658,9 +658,9 @@ def pandit_dashboard(req:Request):
         for s in ss:
             if s['status']!='confirmed':s['customer']=None;s['customer_phone']=None
         # Legacy appointment histories keep their original provider; legacy payments stay with the original merchant.
-        bookings=rows(c,'SELECT o.* FROM orders o LEFT JOIN order_providers m ON m.order_id=o.id LEFT JOIN slots s ON s.id=o.slot_id WHERE m.provider_id=? OR (m.order_id IS NULL AND s.pandit_id=?) ORDER BY o.created DESC LIMIT 200',(u['id'],u['id']))
-        metrics=one(c,'SELECT COUNT(CASE WHEN o.kind="appointment" AND o.status="confirmed" THEN 1 END) AS bookings,COALESCE(SUM((SELECT COALESCE(SUM(amount),0) FROM payments WHERE order_id=o.id AND status="paid")),0) AS paid FROM orders o JOIN order_providers m ON m.order_id=o.id WHERE m.provider_id=?',(u['id'],))
-        reviews=rows(c,'SELECT p.id,p.amount,p.reference,p.status,u.name AS customer FROM payments p JOIN order_providers m ON m.order_id=p.order_id JOIN orders o ON o.id=m.order_id JOIN users u ON u.id=o.user_id WHERE m.provider_id=? AND p.method="manual" AND p.reference IS NOT NULL ORDER BY p.created DESC',(u['id'],))
+        bookings=rows(c,'SELECT o.* FROM orders o LEFT JOIN order_providers m ON m.order_id=o.id LEFT JOIN slots s ON s.id=o.slot_id WHERE m.provider_id=? OR (m.order_id IS NULL AND (s.pandit_id=? OR (s.id IS NULL AND ?=1))) ORDER BY o.created DESC LIMIT 200',(u['id'],u['id'],int(u['role']=='admin')))
+        metrics=one(c,'SELECT COUNT(CASE WHEN o.kind="appointment" AND o.status="confirmed" THEN 1 END) AS bookings,COALESCE(SUM((SELECT COALESCE(SUM(amount),0) FROM payments WHERE order_id=o.id AND status="paid")),0) AS paid FROM orders o LEFT JOIN order_providers m ON m.order_id=o.id WHERE m.provider_id=? OR (m.order_id IS NULL AND ?=1)',(u['id'],int(u['role']=='admin')))
+        reviews=rows(c,'SELECT p.id,p.amount,p.reference,p.status,u.name AS customer FROM payments p LEFT JOIN order_providers m ON m.order_id=p.order_id JOIN orders o ON o.id=p.order_id JOIN users u ON u.id=o.user_id WHERE (m.provider_id=? OR (m.order_id IS NULL AND ?=1)) AND p.method="manual" AND p.reference IS NOT NULL ORDER BY p.created DESC',(u['id'],int(u['role']=='admin')))
         orders=[order_detail(c,o) for o in bookings]
         for order in orders:
             order['start']=(order.get('appointment') or {}).get('start')

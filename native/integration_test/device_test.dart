@@ -55,6 +55,21 @@ void main() {
     await tap(find.byType(NavigationDestination).at(0));
     await visible(find.text(ownerApp?'Manage availability':'Book appointment'));
     await binding.takeScreenshot(ownerApp?'pandit-dashboard':'customer-home');
+    if(!ownerApp){
+      await tap(find.text('Book appointment'));
+      await tap(find.byType(SimpleDialogOption).first);
+      await visible(find.byType(ChoiceChip));
+      await tap(find.byType(ChoiceChip).last);
+      await tap(find.text('Continue to details'));
+      await visible(find.byType(TextFormField));
+      await tester.enterText(find.byType(TextFormField).first,'Isolated Android test venue');
+      await tap(find.text('Review booking'));
+      await tap(find.text('Confirm & continue'));
+      await visible(find.text('Status: confirmed'));
+      await binding.takeScreenshot('customer-booking');
+      await tester.scrollUntilVisible(find.text('View my orders'),240,scrollable:find.byType(Scrollable).first);
+      await tap(find.text('View my orders'));
+    }
     await tap(find.byType(NavigationDestination).at(1));
     await visible(find.text(ownerApp?'Bookings & availability':'My bookings'));
     await tap(find.byType(NavigationDestination).at(2));

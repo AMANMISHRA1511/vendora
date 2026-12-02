@@ -63,5 +63,6 @@ with patch.dict(os.environ, {'ENABLE_PUBLIC_REGISTRATION':'1','STAGING_MODE':'0'
         assert client.post('/api/register',json={'role':'admin'}).status_code==403
         with transaction(True) as c:
             for user_id in (xid,yid,zid,aid,bid):
+                c.execute('DELETE FROM app_notifications WHERE user_id=?',(user_id,))
                 c.execute('DELETE FROM sessions WHERE user_id=?',(user_id,))
                 c.execute('DELETE FROM users WHERE id=?',(user_id,))
