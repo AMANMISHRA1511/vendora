@@ -7,8 +7,8 @@ import 'design.dart';
 import 'forms.dart';
 
 class BookingPage extends StatefulWidget{
- final Api api;final Json pandit,config;final String ceremony;
- const BookingPage({super.key,required this.api,required this.pandit,required this.ceremony,required this.config});
+ final Api api;final Json pandit,config;final String ceremony;final Json initial;
+ const BookingPage({super.key,required this.api,required this.pandit,required this.ceremony,required this.config,this.initial=const {}});
  @override State<BookingPage> createState()=>_BookingPageState();
 }
 class _BookingPageState extends State<BookingPage>{
@@ -33,7 +33,7 @@ class _BookingPageState extends State<BookingPage>{
  }
  Future<void> details()async{
   final s=selected;if(s==null)return;
-  final d=await Navigator.push<Json>(context,MaterialPageRoute(builder:(_)=>const FieldsPage(title:'Ceremony details',fields:[FieldSpec('venue','Full puja address'),FieldSpec('notes','Special instructions (optional)')],button:'Review booking')));
+  final d=await Navigator.push<Json>(context,MaterialPageRoute(builder:(_)=>FieldsPage(title:'Ceremony details',fields:const [FieldSpec('venue','Full puja address'),FieldSpec('notes','Special instructions (optional)')],initial:widget.initial,button:'Review booking')));
   if(d==null||!mounted)return;
   try{
    final free=records(await widget.api.call(path));
