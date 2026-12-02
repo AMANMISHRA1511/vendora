@@ -45,11 +45,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
   push=PushController(api,refresh:requestRefresh,opened:(){if(mounted&&!disposed){pushOpenPending=true;requestRefresh();}},report:(message){if(mounted&&!disposed)notify(message);});
   push.initialize().then((_) {if(mounted&&!disposed)requestRefresh();});
   load();
-  if(!accountMode)feed.start();
-  fallback=Timer.periodic(const Duration(seconds:12),(_){if(!live&&(!accountMode||(ownerApp&&signedIn&&tab==3&&WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed)))requestRefresh();});
+  fallback=Timer.periodic(const Duration(seconds:12),(_){if(!live&&WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed)requestRefresh();});
  }
  @override void didChangeAppLifecycleState(AppLifecycleState state){
-  if(state==AppLifecycleState.resumed){if(!accountMode)feed.start();requestRefresh();}
+  if(state==AppLifecycleState.resumed){if(!preview&&feed.stopped)feed.start();requestRefresh();}
   else if(state==AppLifecycleState.paused||state==AppLifecycleState.detached){feed.stop();}
  }
  @override void dispose(){disposed=true;WidgetsBinding.instance.removeObserver(this);debounce?.cancel();fallback?.cancel();feed.stop();push.dispose();super.dispose();}
@@ -93,6 +92,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
    final nextUnread=(inbox['unread'] as num?)?.toInt()??0;
    final newAlert=inboxUser==str(nextUser['id'])&&nextUnread>unread;
    if(mounted)setState((){alerts=nextAlerts;unread=nextUnread;inboxUser=str(nextUser['id']);cfg=config;site=nextSite;user=nextUser;pandits=ps;products=pr;admin=nextAdmin;slots=nextSlots;orders=nextOrders;chats=nextChats;loaded=true;error='';});
+   if(mounted&&!disposed&&!preview&&feed.stopped&&WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed)feed.start();
+   if(mounted&&!disposed&&preview&&!feed.stopped)feed.stop();
    if(newAlert&&mounted&&nextAlerts.isNotEmpty)notify(str(nextAlerts.first['title'],'New notification'));
    if(mounted&&!disposed){
     await push.restore(config,str(nextUser['id']));
@@ -122,7 +123,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
   final payload={...d}..remove('confirm_password');
   if(register)payload['role']=ownerApp?'pandit':'customer';
   final ok=await run(()async{await api.call(register?'/register':ownerApp?'/login':'/customer/login',body:payload);});
-  if(ok&&mounted){if(!accountMode)feed.start();await load();}
+  if(ok&&mounted){if(!preview)feed.start();await load();}
  }
  Future<void> choosePandit()async{
   final data=await form('Link your Pandit',[const FieldSpec('pandit_id','Code shared by your Pandit')]);
@@ -141,7 +142,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
  }
  Future<void> logout()async{
   await run(()async{await push.logout();await api.logout();if(mounted)setState((){user={};admin={};orders=[];slots=[];chats=[];alerts=[];unread=0;inboxUser='';});});
-  if(mounted){if(!accountMode)feed.start();await load();}
+  if(mounted){if(!preview)feed.start();await load();}
  }
  Iterable<String> servicesFor(Json pandit)=>str(pandit['specialty']).split(RegExp(r'[,;\n]')).map((name)=>name.trim()).where((name)=>name.isNotEmpty);
  List<String> serviceNames()=>pandits.expand(servicesFor).toSet().toList();
@@ -357,7 +358,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
   body:RefreshIndicator(onRefresh:load,child:ListView(physics:const AlwaysScrollableScrollPhysics(),padding:const EdgeInsets.all(12),children:[
    if(!loaded||busy)const LinearProgressIndicator(),
    if(loaded&&preview)Padding(padding:const EdgeInsets.symmetric(vertical:6),child:Text(accountMode?'Account registration open · Bookings pending':'Read-only preview · Production activation pending',style:const TextStyle(fontSize:11,color:maroon))),
-   Text(live?'Live connection active':'Reconnecting · periodic refresh',style:const TextStyle(fontSize:10,color:Color(0xff74665a))),
+   Text(preview?(accountMode?'Registration mode · periodic refresh':'Read-only mode · periodic refresh'):(live?'Live connection active':'Reconnecting · periodic refresh'),style:const TextStyle(fontSize:10,color:Color(0xff74665a))),
    if(error.isNotEmpty)EmptyPanel(error,icon:Icons.error_outline),
    ...pages(),
   ])),
