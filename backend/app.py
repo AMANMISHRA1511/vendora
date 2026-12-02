@@ -959,6 +959,23 @@ def push_register(req:Request,data:dict):
             c.execute('INSERT INTO push_devices(id,user_id,session_hash,token,updated) VALUES(?,?,?,?,?)',(uid(),u['id'],session_hash,token,now()))
         return {'ok':True}
 
+@app.post('/api/push/test')
+def push_test(req:Request):
+    if STAGING or not push_configured():fail(503,'Production push is unavailable.')
+    session_hash=hashlib.sha256(req.cookies.get('vedora_session','').encode()).hexdigest()
+    with transaction(True) as c:
+        u=me(req,c,('admin','customer','pandit'))
+        device=one(c,'SELECT id FROM push_devices WHERE user_id=? AND session_hash=?',(u['id'],session_hash))
+        if not device:fail(409,'Enable phone notifications on this device first.')
+        key='push-test:'+device['id']
+        if one(c,'SELECT id FROM app_notifications WHERE user_id=? AND kind=? AND created>?',(u['id'],key,now()-60)):fail(429,'Please wait one minute before testing again.')
+        alert_id=uid()
+        c.execute('INSERT INTO app_notifications(id,user_id,event_key,kind,title,body,reference,created) VALUES(?,?,?,?,?,?,?,?)',(alert_id,u['id'],alert_id,key,'Test notification','Your Vedora phone notification test.','',now()))
+        eid='push:'+alert_id+':'+device['id']
+        payload={'id':eid,'device_id':device['id'],'user_id':u['id'],'alert_id':alert_id}
+        c.execute('INSERT INTO outbox(id,event_id,channel,payload,next_attempt) VALUES(?,?,?,?,?)',(uid(),eid,'push',json.dumps(payload),now()))
+    return {'queued':True,'alert_id':alert_id}
+
 @app.post('/api/push/unregister')
 def push_unregister(req:Request):
     session_hash=hashlib.sha256(req.cookies.get('vedora_session','').encode()).hexdigest()
