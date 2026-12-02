@@ -40,7 +40,10 @@ void main() {
       await tester.tap(finder.first);
       await tester.pump(const Duration(milliseconds:400));
     }
-    await visible(find.textContaining('Reconnecting'));
+    await visible(find.text(ownerApp?'Manage availability':'Book appointment'));
+    await visible(find.byTooltip('Account'));
+    expect(find.textContaining('Reconnecting'),findsNothing);
+    expect(find.textContaining('Live connection active'),findsNothing);
     await tap(find.byTooltip('Account'));
     await tap(find.text('Sign in'));
     final fields=find.byType(TextFormField);
@@ -65,7 +68,9 @@ void main() {
       await tester.enterText(find.byType(TextFormField).first,'Isolated Android test venue');
       await tap(find.text('Review booking'));
       await tap(find.text('Confirm & continue'));
-      await visible(find.text('Status: confirmed'));
+      await visible(find.text('Booking confirmed'));
+      final saved=records(await seed.call('/orders'));
+      expect(saved.any((order)=>order['kind']=='appointment'&&order['status']=='confirmed'),isTrue);
       await binding.takeScreenshot('customer-booking');
       await tester.scrollUntilVisible(find.text('View my orders'),240,scrollable:find.byType(Scrollable).first);
       await tap(find.text('View my orders'));
