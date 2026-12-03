@@ -3,7 +3,7 @@ description: Native Vedora customer and Pandit applications
 publish_to: none
 version: 0.6.2+13
 environment:
-  sdk: '>=3.9.0 <4.0.0'
+  sdk: '>=3.10.0 <4.0.0'
 dependencies:
   flutter:
     sdk: flutter
@@ -18,8 +18,8 @@ dependencies:
   record: 6.1.2
   just_audio: ^0.10.5
   path_provider: ^2.1.5
-  pdfrx: 2.2.23
-  pdfrx_engine: 0.3.8
+  pdfrx: 2.4.5
+  pdfrx_engine: 0.4.4
   firebase_core: ^4.2.1
   firebase_messaging: ^16.0.4
   flutter_local_notifications: ^19.5.0
