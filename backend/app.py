@@ -121,6 +121,7 @@ def init_db():
     CREATE INDEX IF NOT EXISTS app_notifications_inbox ON app_notifications(user_id,read_at,created);
     CREATE TABLE IF NOT EXISTS push_devices(id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),session_hash TEXT NOT NULL,token TEXT NOT NULL UNIQUE,updated INTEGER NOT NULL);
     CREATE INDEX IF NOT EXISTS push_devices_user ON push_devices(user_id);
+    CREATE TABLE IF NOT EXISTS push_call_capabilities(device_id TEXT PRIMARY KEY REFERENCES push_devices(id) ON DELETE CASCADE);
     CREATE TABLE IF NOT EXISTS owner_verification(owner_id TEXT PRIMARY KEY REFERENCES users(id),method TEXT NOT NULL,consent_at INTEGER NOT NULL,verified_at INTEGER NOT NULL,receipt_hash TEXT NOT NULL UNIQUE);
     CREATE TABLE IF NOT EXISTS site_profile(id INTEGER PRIMARY KEY CHECK(id=1),photo TEXT NOT NULL DEFAULT '');
     CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),expires INTEGER NOT NULL);
@@ -397,12 +398,20 @@ def deliver(ch,payload):
     if ch=='push':
         if not push_configured():return False,'Firebase credentials not configured'
         with transaction() as c:
-            device=one(c,'SELECT d.token FROM push_devices d JOIN sessions s ON s.token=d.session_hash AND s.user_id=d.user_id JOIN users u ON u.id=d.user_id WHERE d.id=? AND d.user_id=? AND s.expires>? AND u.active=1',(payload['device_id'],payload['user_id'],now()))
+            device=one(c,'SELECT d.token, EXISTS(SELECT 1 FROM push_call_capabilities pc WHERE pc.device_id=d.id) AS native_calls FROM push_devices d JOIN sessions s ON s.token=d.session_hash AND s.user_id=d.user_id JOIN users u ON u.id=d.user_id WHERE d.id=? AND d.user_id=? AND s.expires>? AND u.active=1',(payload['device_id'],payload['user_id'],now()))
         if not device:return False,'skip: device or session no longer active'
         with transaction() as c:
-            alert=one(c,'SELECT title,body FROM app_notifications WHERE id=? AND user_id=?',(payload['alert_id'],payload['user_id']))
+            alert=one(c,'SELECT title,body,event_key,created FROM app_notifications WHERE id=? AND user_id=?',(payload['alert_id'],payload['user_id']))
         if not alert:return False,'skip: alert no longer available'
-        accepted=push_send(device['token'],payload['alert_id'],alert['title'],alert['body'])
+        call_id=alert['event_key'][5:] if alert['event_key'].startswith('call:') else ''
+        if call_id:
+            with transaction() as c:
+                call=one(c,'SELECT state,created FROM chat_calls WHERE id=? AND callee_id=?',(call_id,payload['user_id']))
+            if not call or call['state']!='ringing' or call['created']+75<=now():return False,'skip: call no longer ringing'
+        if device['native_calls']:
+            accepted=push_send(device['token'],payload['alert_id'],alert['title'],alert['body'],native_calls=True,call_id=call_id,expires_at=alert['created']+75)
+        else:
+            accepted=push_send(device['token'],payload['alert_id'],alert['title'],alert['body'])
         if not accepted:
             with transaction(True) as c:c.execute('DELETE FROM push_devices WHERE id=? AND token=?',(payload['device_id'],device['token']))
             return False,'skip: Firebase unregistered device'
@@ -1160,6 +1169,10 @@ def push_register(req:Request,data:dict):
         else:
             c.execute('DELETE FROM push_devices WHERE token=? OR session_hash=?',(token,session_hash))
             c.execute('INSERT INTO push_devices(id,user_id,session_hash,token,updated) VALUES(?,?,?,?,?)',(uid(),u['id'],session_hash,token,now()))
+        device=one(c,'SELECT id FROM push_devices WHERE token=? AND user_id=?',(token,u['id']))
+        c.execute('DELETE FROM push_call_capabilities WHERE device_id=?',(device['id'],))
+        if data.get('native_calls') is True:
+            c.execute('INSERT INTO push_call_capabilities(device_id) VALUES(?)',(device['id'],))
         return {'ok':True}
 
 @app.post('/api/push/test')
