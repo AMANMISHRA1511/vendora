@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
+import 'media.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:local_auth/local_auth.dart';
 import 'package:image_picker/image_picker.dart';
@@ -144,7 +146,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
  late final LiveFeed feed;
  late final PushController push;
  bool pushOpenPending=false;
- Timer? fallback,debounce;
+ Timer? fallback,debounce,callWatch;
  bool get signedIn=>user['id']!=null;
  bool get isAdmin=>user['role']=='admin';
  String get calendarPath=>isAdmin?'/owner':'/pandit';
@@ -161,13 +163,14 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
   push=PushController(api,refresh:requestRefresh,opened:(){if(mounted&&!disposed){pushOpenPending=true;requestRefresh();}},report:(message){if(mounted&&!disposed)notify(message);});
   push.initialize().then((_) {if(mounted&&!disposed)requestRefresh();});
   load(quiet:true);
+  callWatch=Timer.periodic(const Duration(seconds:4),(_)=>checkIncomingCalls());
   fallback=Timer.periodic(const Duration(seconds:5),(_){if((!loaded||!live)&&WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed&&!busy&&!foregroundPending&&backgroundRefresh==null)requestRefresh();});
  }
  @override void didChangeAppLifecycleState(AppLifecycleState state){
   if(state==AppLifecycleState.resumed){if(!preview&&feed.stopped)feed.start();requestRefresh();}
   else if(state==AppLifecycleState.paused||state==AppLifecycleState.detached){feed.stop();}
  }
- @override void dispose(){disposed=true;WidgetsBinding.instance.removeObserver(this);debounce?.cancel();fallback?.cancel();feed.stop();push.dispose();super.dispose();}
+ @override void dispose(){disposed=true;WidgetsBinding.instance.removeObserver(this);debounce?.cancel();fallback?.cancel();callWatch?.cancel();feed.stop();push.dispose();super.dispose();}
  void requestRefresh(){
   if(disposed)return;
   queued=true;debounce?.cancel();
@@ -451,9 +454,18 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
   if(mounted)await load();
  }
  Future<void> callOwner()async{
-  final p=str(site['phone']);
-  if(p.isEmpty){notify('No public contact number has been published.');return;}
-  try{if(!await launchUrl(Uri(scheme:'tel',path:p)))notify('No phone app is available.');}catch(_){notify('Could not open calling app.');}
+  if(!await requireAccount()||!mounted)return;
+  if(preview||pandits.isEmpty){notify('Live calling is unavailable. Link your Pandit first.');return;}
+  try{final c=object(await api.call('/chat/start',body:{'pandit_id':pandits.first['id']}));if(mounted)await VedoraCall.open(context,api:api,chatId:str(c['id']),name:ownerName,video:false);}catch(e){if(mounted)notify(e.toString());}
+ }
+ bool checkingCalls=false;
+ Future<void> checkIncomingCalls()async{
+  if(disposed||!mounted||!signedIn||preview||checkingCalls||VedoraCall.active||WidgetsBinding.instance.lifecycleState!=AppLifecycleState.resumed)return;
+  final lock=AppLock.of(context);if(!lock.ready||lock.locked||lock.covered)return;
+  checkingCalls=true;
+  try{final calls=records(await api.call('/calls/incoming'));if(!mounted||!signedIn||VedoraCall.active||calls.isEmpty||lock.locked||lock.covered||WidgetsBinding.instance.lifecycleState!=AppLifecycleState.resumed)return;
+   final c=calls.first;await VedoraCall.open(context,api:api,chatId:str(c['chat_id']),name:str(c['name'],'Vedora contact'),video:c['video']==1||c['video']==true,incomingId:str(c['id']));
+  }catch(_){}finally{checkingCalls=false;}
  }
  Future<void> checkUpdate()async{
   try{
@@ -605,9 +617,37 @@ class _ChatPageState extends State<ChatPage>{
  Future<void> refresh()async{if(loading||disposed)return;loading=true;try{final r=records(await widget.api.call(path));if(mounted)setState(()=>messages=r);}catch(e){if(mounted)setState(()=>error=e.toString());}finally{loading=false;}}
  Future<void> send()async{if(sending||controller.text.trim().isEmpty)return;setState(()=>sending=true);try{await widget.api.call(path,body:{'body':controller.text.trim()});controller.clear();await refresh();}catch(e){if(mounted)setState(()=>error=e.toString());}finally{if(mounted)setState(()=>sending=false);}}
  Future<void> edit(Json m)async{final c=TextEditingController(text:str(m['body']));final value=await showDialog<String>(context:context,builder:(ctx)=>AlertDialog(title:const Text('Edit message'),content:TextField(controller:c,maxLength:2000),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Cancel')),FilledButton(onPressed:()=>Navigator.pop(ctx,c.text.trim()),child:const Text('Save'))]));c.dispose();if(value==null||value.isEmpty||!mounted)return;try{await widget.api.call(path+'/messages/'+Uri.encodeComponent(str(m['id'])),method:'PUT',body:{'body':value});await refresh();}catch(e){if(mounted)setState(()=>error=e.toString());}}
- Future<void> attach()async{if(sending)return;try{final result=await FilePicker.platform.pickFiles(type:FileType.custom,allowedExtensions:['pdf','png','jpg','jpeg'],withData:true);if(result==null||!mounted)return;final f=result.files.single;if(f.bytes==null||f.size>5*1024*1024)throw Exception('Choose a file under 5 MB.');setState(()=>sending=true);await widget.api.call(path+'/attachments',body:{'filename':f.name,'content':base64Encode(f.bytes!)});await refresh();}catch(e){if(mounted)setState(()=>error=e.toString());}finally{if(mounted)setState(()=>sending=false);}}
- Future<void> openAttachment(Json m)async{try{final data=object(await widget.api.call(path+'/attachments/'+Uri.encodeComponent(str(m['id']))));final bytes=base64Decode(str(data['content']));if(!mounted)return;final name=str(data['filename'],'attachment');await showDialog<void>(context:context,builder:(ctx)=>AlertDialog(title:Text(name),content:str(data['mime']).startsWith('image/')?InteractiveViewer(child:Image.memory(bytes,fit:BoxFit.contain)):const Text('PDF document. Save to your device to open it.'),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Close')),FilledButton(onPressed:()async{try{final saved=await FilePicker.platform.saveFile(fileName:name,bytes:bytes);if(ctx.mounted&&saved!=null)Navigator.pop(ctx);}catch(e){if(mounted)setState(()=>error=e.toString());}},child:const Text('Save file'))]));}catch(e){if(mounted)setState(()=>error=e.toString());}}
- @override Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:Text(str(widget.chat['name'],'Conversation'))),body:SafeArea(child:Column(children:[if(error.isNotEmpty)Text(error),Expanded(child:ListView(padding:const EdgeInsets.all(12),children:[if(messages.isEmpty)const EmptyPanel('No messages yet.'),for(final m in messages)Align(alignment:m['mine']==true||m['mine']==1?Alignment.centerRight:Alignment.centerLeft,child:Card(color:m['mine']==true||m['mine']==1?const Color(0xffffe4bc):Colors.white,child:Padding(padding:const EdgeInsets.all(12),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text(str(m['body'])),if(m['filename']!=null)TextButton.icon(onPressed:()=>openAttachment(m),icon:const Icon(Icons.download),label:const Text('Preview / save')),if((m['mine']==true||m['mine']==1)&&m['filename']==null)TextButton(onPressed:()=>edit(m),child:const Text('Edit')),Text(stamp(m['created'])+(m['edited_at']!=null?' · Edited':''),style:const TextStyle(fontSize:10))]))))])),Padding(padding:const EdgeInsets.all(10),child:Row(children:[IconButton(tooltip:'Attach file',onPressed:sending?null:attach,icon:const Icon(Icons.attach_file)),Expanded(child:TextField(controller:controller,maxLength:2000,decoration:const InputDecoration(hintText:'Write a message'))),IconButton(onPressed:sending?null:send,icon:const Icon(Icons.send))]))])));
+ Future<void> upload(String name,Uint8List bytes)async{
+  if(sending||!mounted)return;
+  if(bytes.isEmpty||bytes.length>5*1024*1024){setState(()=>error='Choose a file under 5 MB.');return;}
+  setState((){sending=true;error='';});
+  try{await widget.api.call(path+'/attachments',body:{'filename':name,'content':base64Encode(bytes)});await refresh();}
+  catch(e){if(mounted)setState(()=>error=e.toString());}finally{if(mounted)setState(()=>sending=false);}
+ }
+ Future<void> attach()async{
+  if(sending)return;
+  try{
+   final choice=await showModalBottomSheet<String>(context:context,builder:(ctx)=>SafeArea(child:Column(mainAxisSize:MainAxisSize.min,children:[
+    ListTile(leading:const Icon(Icons.photo_library),title:const Text('Gallery'),onTap:()=>Navigator.pop(ctx,'gallery')),
+    ListTile(leading:const Icon(Icons.camera_alt),title:const Text('Camera'),onTap:()=>Navigator.pop(ctx,'camera')),
+    ListTile(leading:const Icon(Icons.attach_file),title:const Text('Image or PDF file'),onTap:()=>Navigator.pop(ctx,'file')),
+   ])));
+   if(choice==null||!mounted)return;
+   if(choice=='file'){final r=await FilePicker.platform.pickFiles(type:FileType.custom,allowedExtensions:['pdf','png','jpg','jpeg','m4a'],withData:true);if(r==null)return;final f=r.files.single;if(f.bytes==null)throw StateError('File could not be read.');await upload(f.name,f.bytes!);}
+   else{final f=await ImagePicker().pickImage(source:choice=='camera'?ImageSource.camera:ImageSource.gallery,imageQuality:85,maxWidth:1800);if(f!=null)await upload(f.name,await f.readAsBytes());}
+  }catch(e){if(mounted)setState(()=>error=e.toString());}
+ }
+ Future<void> voice()async{
+  if(sending)return;
+  final bytes=await showDialog<Uint8List>(context:context,builder:(_)=>const VoiceComposer());
+  if(bytes!=null&&mounted)await upload('voice-'+DateTime.now().millisecondsSinceEpoch.toString()+'.m4a',bytes);
+ }
+ Future<void> openAttachment(Json m)async{
+  try{final data=object(await widget.api.call(path+'/attachments/'+Uri.encodeComponent(str(m['id']))));final bytes=base64Decode(str(data['content']));if(mounted)await Navigator.push<void>(context,MaterialPageRoute(builder:(_)=>AttachmentViewer(bytes:bytes,name:str(data['filename'],'attachment'),mime:str(data['mime']))));}
+  catch(e){if(mounted)setState(()=>error=e.toString());}
+ }
+ Future<void> call(bool video)=>VedoraCall.open(context,api:widget.api,chatId:str(widget.chat['id']),name:str(widget.chat['name'],'Vedora contact'),video:video);
+ @override Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:Text(str(widget.chat['name'],'Conversation')),actions:[IconButton(tooltip:'Voice call',onPressed:()=>call(false),icon:const Icon(Icons.call)),IconButton(tooltip:'Video call',onPressed:()=>call(true),icon:const Icon(Icons.videocam))]),body:SafeArea(child:Column(children:[if(error.isNotEmpty)Text(error),Expanded(child:ListView(padding:const EdgeInsets.all(12),children:[if(messages.isEmpty)const EmptyPanel('No messages yet.'),for(final m in messages)Align(alignment:m['mine']==true||m['mine']==1?Alignment.centerRight:Alignment.centerLeft,child:Card(color:m['mine']==true||m['mine']==1?const Color(0xffffe4bc):Colors.white,child:Padding(padding:const EdgeInsets.all(12),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text(str(m['body'])),if(m['filename']!=null)TextButton.icon(onPressed:()=>openAttachment(m),icon:const Icon(Icons.download),label:Text(m['mime']=='audio/mp4'?'Play voice message':'Preview / save')),if((m['mine']==true||m['mine']==1)&&m['filename']==null)TextButton(onPressed:()=>edit(m),child:const Text('Edit')),Text(stamp(m['created'])+(m['edited_at']!=null?' · Edited':''),style:const TextStyle(fontSize:10))]))))])),Padding(padding:const EdgeInsets.all(10),child:Row(children:[IconButton(tooltip:'Attach file',onPressed:sending?null:attach,icon:const Icon(Icons.attach_file)),Expanded(child:TextField(controller:controller,maxLength:2000,decoration:const InputDecoration(hintText:'Write a message'))),IconButton(tooltip:'Voice message',onPressed:sending?null:voice,icon:const Icon(Icons.mic)),IconButton(onPressed:sending?null:send,icon:const Icon(Icons.send))]))])));
 }
 
 class SeriesPage extends StatefulWidget{

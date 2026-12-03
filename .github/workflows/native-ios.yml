@@ -1,0 +1,45 @@
+name: Vedora iOS compile checks
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['native/**', '.github/workflows/native-ios.yml']
+permissions:
+  contents: read
+jobs:
+  compile:
+    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [customer, pandit]
+    env:
+      APP: ${{ matrix.app }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Generate iOS app shell
+        run: |
+          flutter create --no-pub --platforms=ios --org com.vedora.nativeapp --project-name "$APP" "$RUNNER_TEMP/vedora-ios"
+          cp -R "$RUNNER_TEMP/vedora-ios/ios" native/ios
+          python - <<'PY'
+          import pathlib, plistlib, os, re
+          p=pathlib.Path('native/ios/Runner/Info.plist')
+          with p.open('rb') as f: info=plistlib.load(f)
+          info.update({'CFBundleDisplayName':'Vedora '+os.environ['APP'].title(),'NSMicrophoneUsageDescription':'Record voice messages and make Vedora calls.','NSCameraUsageDescription':'Share images and make video calls.','NSPhotoLibraryUsageDescription':'Choose images to share with your linked Vedora contact.','NSFaceIDUsageDescription':'Unlock Vedora using Face ID.'})
+          with p.open('wb') as f: plistlib.dump(info,f)
+          for p in pathlib.Path('native/ios').rglob('project.pbxproj'):
+              s=re.sub(r'IPHONEOS_DEPLOYMENT_TARGET = [0-9.]+;', 'IPHONEOS_DEPLOYMENT_TARGET = 15.0;',p.read_text())
+              p.write_text(s)
+          PY
+      - name: Analyze and test Dart code
+        working-directory: native
+        run: |
+          flutter pub get
+          flutter analyze --no-fatal-infos
+          flutter test
+      - name: Compile iOS without signing
+        working-directory: native
+        run: flutter build ios --release --no-codesign --dart-define=OWNER_APP=${{ matrix.app == 'pandit' }} --dart-define=FIREBASE_CONFIGURED=false --dart-define=API_ORIGIN=https://vedora-production.onrender.com
