@@ -134,6 +134,8 @@ def init_db():
     CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY,chat_id TEXT NOT NULL REFERENCES chats(id),sender_id TEXT NOT NULL REFERENCES users(id),body TEXT NOT NULL,created INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS appointment_series(id TEXT PRIMARY KEY,provider_id TEXT NOT NULL REFERENCES users(id),customer_id TEXT NOT NULL REFERENCES users(id),frequency TEXT NOT NULL,created INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS appointment_series_orders(series_id TEXT NOT NULL REFERENCES appointment_series(id),order_id TEXT PRIMARY KEY REFERENCES orders(id));
+    CREATE TABLE IF NOT EXISTS chat_calls(id TEXT PRIMARY KEY,chat_id TEXT NOT NULL REFERENCES chats(id),caller_id TEXT NOT NULL REFERENCES users(id),callee_id TEXT NOT NULL REFERENCES users(id),video INTEGER NOT NULL,state TEXT NOT NULL,offer TEXT NOT NULL,answer TEXT NOT NULL DEFAULT '',created INTEGER NOT NULL,updated INTEGER NOT NULL);
+    CREATE INDEX IF NOT EXISTS chat_calls_callee ON chat_calls(callee_id,state,created);
     CREATE TABLE IF NOT EXISTS chat_message_edits(message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,edited_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS chat_attachments(message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,filename TEXT NOT NULL,mime TEXT NOT NULL,content TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS payment_settings(id INTEGER PRIMARY KEY CHECK(id=1),gateway_key TEXT NOT NULL,upi_id TEXT NOT NULL DEFAULT '',merchant_name TEXT NOT NULL DEFAULT 'Vedora',qr TEXT NOT NULL DEFAULT '',advance_percent INTEGER NOT NULL DEFAULT 30,allow_offline INTEGER NOT NULL DEFAULT 0);
@@ -776,7 +778,9 @@ def create_appointment_series(req:Request,data:dict):
         if not merchant_settings(c,provider)['allow_offline']:fail(400,'Enable pay later before creating unpaid repeat or manual appointments.')
         fees=service_prices(c,provider)
         if ceremony not in fees or fees[ceremony]<100:fail(400,'Choose a published ceremony with a valid price.')
-        total=fees[ceremony];rule=one(c,'SELECT * FROM availability_rules WHERE pandit_id=?',(provider['id'],))
+        total=fees[ceremony]
+        if data.get('expected_unit_total') is not None and data['expected_unit_total']!=total:fail(409,'The service price changed. Reopen booking.')
+        rule=one(c,'SELECT * FROM availability_rules WHERE pandit_id=?',(provider['id'],))
         series=uid();ids=[]
         c.execute('INSERT INTO appointment_series VALUES(?,?,?,?,?)',(series,provider['id'],customer['id'],frequency,now()))
         for i in range(count):
@@ -1016,6 +1020,79 @@ def edit_message(req:Request,id:str,mid:str,data:dict):
         c.execute('UPDATE messages SET body=? WHERE id=?',(body,mid))
         c.execute('INSERT INTO chat_message_edits VALUES(?,?) ON CONFLICT(message_id) DO UPDATE SET edited_at=excluded.edited_at',(mid,now()))
     return {'ok':True}
+
+def call_access(c,req,call_id):
+    call=one(c,'SELECT * FROM chat_calls WHERE id=?',(call_id,))
+    if not call:fail(404,'Call not found.')
+    u=chat_access(c,req,call['chat_id'])
+    if u['id'] not in (call['caller_id'],call['callee_id']):fail(404,'Call not found.')
+    return u,dict(call)
+
+def clean_call(c,call):
+    age=now()-call['updated']
+    if (call['state']=='ringing' and age>75) or (call['state']=='accepted' and age>4*3600):
+        c.execute('UPDATE chat_calls SET state=?,updated=?,offer=?,answer=? WHERE id=?',('ended',now(),'','',call['id']))
+        return {**call,'state':'ended','offer':'','answer':''}
+    return call
+
+@app.get('/api/calls/config')
+def call_config(req:Request):
+    with transaction() as c:u=me(req,c,('customer','pandit','admin'))
+    servers=[{'urls':['stun:stun.l.google.com:19302']}]
+    url=env('VEDORA_TURN_URL');secret=env('VEDORA_TURN_SECRET')
+    if url and secret and url.startswith(('turn:','turns:')):
+        username=str(now()+3600)+':'+u['id']
+        credential=base64.b64encode(hmac.new(secret.encode(),username.encode(),hashlib.sha1).digest()).decode()
+        servers.append({'urls':[url],'username':username,'credential':credential})
+    return {'iceServers':servers,'relay_configured':len(servers)>1}
+
+@app.get('/api/calls/incoming')
+def incoming_calls(req:Request):
+    with transaction() as c:
+        u=me(req,c,('customer','pandit','admin'))
+        return rows(c,'SELECT a.id,a.chat_id,a.video,a.created,u.name FROM chat_calls a JOIN users u ON u.id=a.caller_id JOIN chats ch ON ch.id=a.chat_id JOIN customer_pandits l ON l.customer_id=ch.customer_id AND l.pandit_id=ch.pandit_id WHERE a.callee_id=? AND a.state=? AND a.created>? ORDER BY a.created DESC LIMIT 5',(u['id'],'ringing',now()-75))
+
+@app.post('/api/chats/{id}/calls')
+def start_call(req:Request,id:str,data:dict):
+    if STAGING or PRELAUNCH:fail(403,'Live calls are not enabled in preview.')
+    offer=field(data,'offer',20,65536)
+    if not offer.startswith('v=0'):fail(400,'Invalid call offer.')
+    with transaction(True) as c:
+        u=chat_access(c,req,id)
+        chat=one(c,'SELECT customer_id,pandit_id FROM chats WHERE id=?',(id,))
+        other=chat['pandit_id'] if chat['customer_id']==u['id'] else chat['customer_id']
+        if not one(c,'SELECT id FROM users WHERE id=? AND active=1',(other,)):fail(404,'Contact unavailable.')
+        for row in rows(c,'SELECT * FROM chat_calls WHERE state IN (?,?) AND (caller_id IN (?,?) OR callee_id IN (?,?))',('ringing','accepted',u['id'],other,u['id'],other)):
+            if clean_call(c,row)['state'] in ('ringing','accepted'):fail(409,'A call is already in progress.')
+        call_id=uid();video=int(data.get('video') is True)
+        c.execute('INSERT INTO chat_calls VALUES(?,?,?,?,?,?,?,?,?,?)',(call_id,id,u['id'],other,video,'ringing',offer,'',now(),now()))
+        app_alert(c,other,'call:'+call_id,'chat','Incoming video call' if video else 'Incoming voice call','Open Vedora to answer.',id)
+        return {'id':call_id,'state':'ringing'}
+
+@app.get('/api/calls/{id}')
+def get_call(req:Request,id:str):
+    with transaction(True) as c:
+        u,call=call_access(c,req,id);call=clean_call(c,call)
+        return {'id':id,'video':bool(call['video']),'state':call['state'],'offer':call['offer'] if u['id']==call['callee_id'] and call['state']=='ringing' else '', 'answer':call['answer'] if u['id']==call['caller_id'] and call['state']=='accepted' else ''}
+
+@app.post('/api/calls/{id}/answer')
+def answer_call(req:Request,id:str,data:dict):
+    answer=field(data,'answer',20,65536)
+    if not answer.startswith('v=0'):fail(400,'Invalid call answer.')
+    with transaction(True) as c:
+        u,call=call_access(c,req,id);call=clean_call(c,call)
+        if u['id']!=call['callee_id'] or call['state']!='ringing':fail(409,'Call is no longer ringing.')
+        c.execute('UPDATE chat_calls SET state=?,answer=?,updated=? WHERE id=?',('accepted',answer,now(),id))
+        return {'state':'accepted'}
+
+@app.post('/api/calls/{id}/end')
+def end_call(req:Request,id:str,data:dict):
+    with transaction(True) as c:
+        u,call=call_access(c,req,id)
+        if call['state'] in ('ringing','accepted'):
+            state='declined' if call['state']=='ringing' and u['id']==call['callee_id'] else 'ended'
+            c.execute('UPDATE chat_calls SET state=?,updated=?,offer=?,answer=? WHERE id=?',(state,now(),'','',id))
+        return {'ok':True}
 
 @app.post('/api/chats/{id}/attachments')
 def send_attachment(req:Request,id:str,data:dict):
