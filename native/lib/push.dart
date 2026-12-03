@@ -10,9 +10,23 @@ bool canEnablePush(Json cfg,String account,bool initialized)=>initialized&&accou
 
 @pragma('vm:entry-point')
 Future<void> vedoraBackgroundMessage(RemoteMessage message) async {
- // Notification payload is displayed by Android. Never fetch private data or
- // create a second notification in the background isolate.
  if(firebaseConfigured&&Firebase.apps.isEmpty){await Firebase.initializeApp();}
+ // Android call pushes are data-only to prevent duplicate system alerts.
+ if(defaultTargetPlatform==TargetPlatform.android&&message.data['kind']=='incoming_call'){
+  final expires=int.tryParse(message.data['expires_at']??'')??0;
+  if(DateTime.now().millisecondsSinceEpoch~/1000>=expires)return;
+  final plugin=FlutterLocalNotificationsPlugin();
+  await plugin.initialize(const InitializationSettings(android:AndroidInitializationSettings('vedora_icon')));
+  await showIncomingCallAlert(plugin,message);
+ }
+}
+
+Future<void> showIncomingCallAlert(FlutterLocalNotificationsPlugin plugin,RemoteMessage message)async{
+ final id=message.data['alert_id']??message.messageId??'call';
+ final expires=int.tryParse(message.data['expires_at']??'')??0;
+ final remaining=expires-DateTime.now().millisecondsSinceEpoch~/1000;
+ if(remaining<=0)return;
+ await plugin.show(id.hashCode&0x7fffffff,message.data['title']??'Incoming Vedora call',message.data['body']??'Tap to answer',NotificationDetails(android:AndroidNotificationDetails('vedora_calls_v1','Vedora incoming calls',channelDescription:'Incoming voice and video calls',importance:Importance.max,priority:Priority.max,category:AndroidNotificationCategory.call,visibility:NotificationVisibility.private,playSound:true,enableVibration:true,fullScreenIntent:true,timeoutAfter:remaining*1000,actions:const [AndroidNotificationAction('open_call','Answer',showsUserInterface:true,cancelNotification:true)])),payload:'incoming_call');
 }
 
 class PushController {
@@ -52,7 +66,7 @@ class PushController {
    }catch(_){localReady=false;}
    if(defaultTargetPlatform==TargetPlatform.iOS){await FirebaseMessaging.instance.setForegroundNotificationPresentationOptions(alert:false,badge:false,sound:false);}
    initialized=true;
-   foreground=FirebaseMessaging.onMessage.listen((message) async {if(disposed||!enabled)return;refresh();if(!localReady)return;final title=message.notification?.title??'Vedora';final isCall=title.startsWith('Incoming voice call from ')||title.startsWith('Incoming video call from ');try{await local.show((message.data['alert_id']??message.messageId??DateTime.now().millisecondsSinceEpoch.toString()).hashCode & 0x7fffffff,message.notification?.title??'Vedora',message.notification?.body??'You have a new update. Open the app to view it.',NotificationDetails(android:AndroidNotificationDetails(isCall?'vedora_calls_v1':'vedora_alerts_v2',isCall?'Vedora incoming calls':'Vedora alerts',channelDescription:isCall?'Incoming voice and video calls':'Booking, payment and message alerts',importance:isCall?Importance.max:Importance.high,priority:isCall?Priority.max:Priority.high,category:isCall?AndroidNotificationCategory.call:null,visibility:NotificationVisibility.private,playSound:true,enableVibration:true,timeoutAfter:isCall?60000:null),iOS:const DarwinNotificationDetails(presentAlert:true,presentSound:true,presentBadge:true)));}catch(_){if(!disposed)report('Phone notification could not be displayed.');}});
+   foreground=FirebaseMessaging.onMessage.listen((message) async {if(disposed||!enabled)return;refresh();if(!localReady)return;if(defaultTargetPlatform==TargetPlatform.android&&message.data['kind']=='incoming_call'){try{await showIncomingCallAlert(local,message);}catch(_){report('Incoming call alert could not be displayed.');}return;}final title=message.notification?.title??'Vedora';final isCall=title.startsWith('Incoming voice call from ')||title.startsWith('Incoming video call from ');try{await local.show((message.data['alert_id']??message.messageId??DateTime.now().millisecondsSinceEpoch.toString()).hashCode & 0x7fffffff,message.notification?.title??'Vedora',message.notification?.body??'You have a new update. Open the app to view it.',NotificationDetails(android:AndroidNotificationDetails(isCall?'vedora_calls_v1':'vedora_alerts_v2',isCall?'Vedora incoming calls':'Vedora alerts',channelDescription:isCall?'Incoming voice and video calls':'Booking, payment and message alerts',importance:isCall?Importance.max:Importance.high,priority:isCall?Priority.max:Priority.high,category:isCall?AndroidNotificationCategory.call:null,visibility:NotificationVisibility.private,playSound:true,enableVibration:true,timeoutAfter:isCall?60000:null),iOS:const DarwinNotificationDetails(presentAlert:true,presentSound:true,presentBadge:true)));}catch(_){if(!disposed)report('Phone notification could not be displayed.');}});
    openedSubscription=FirebaseMessaging.onMessageOpenedApp.listen((_) {if(!disposed){refresh();opened();}});
    tokenSubscription=FirebaseMessaging.instance.onTokenRefresh.listen((token) async {
     if(!disposed&&enabled&&account.isNotEmpty){try{await register(token,account);}catch(_){if(!disposed)report('Push registration needs attention.');}}
