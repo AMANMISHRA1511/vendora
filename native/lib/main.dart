@@ -25,39 +25,104 @@ class AppLock extends StatefulWidget {
 }
 class _AppLockState extends State<AppLock> with WidgetsBindingObserver {
  final auth=LocalAuthentication();
- final key='device_app_lock';
- bool ready=false,enabled=false,locked=true,authenticating=false;
- String error='';
+ final pinInput=TextEditingController();
+ static const key='device_app_lock_v2',attemptKey='device_app_lock_attempts';
+ bool ready=false,enabled=false,locked=true,authenticating=false,covered=false,checkingPin=false;
+ String pin='',error='';
+ int delay=0,failures=0,blockedUntil=0;
+ DateTime? backgrounded;
  @override void initState(){super.initState();WidgetsBinding.instance.addObserver(this);restore();}
  Future<void> restore()async{
-  try{final value=await api.storage.read(key:key);if(mounted)setState((){enabled=value=='true';locked=enabled;ready=true;});}
-  catch(_){if(mounted)setState(()=>error='Secure storage unavailable. Reopen the app.');}
+  try{
+   final raw=await api.storage.read(key:key);
+   final old=await api.storage.read(key:'device_app_lock');
+   final c=raw==null?{'enabled':old=='true'}:object(jsonDecode(raw));
+   final attempts=object(jsonDecode(await api.storage.read(key:attemptKey)??'{}'));
+   if(!mounted)return;
+   setState((){enabled=c['enabled']==true;pin=str(c['pin']);delay=(c['delay'] as num?)?.toInt()??0;failures=(attempts['failures'] as num?)?.toInt()??0;blockedUntil=(attempts['until'] as num?)?.toInt()??0;locked=enabled;ready=true;error='';});
+  }catch(_){if(mounted)setState(()=>error='Secure storage unavailable. Reopen the app.');}
  }
  Future<bool> verify()async{
   if(authenticating)return false;
   setState(()=>authenticating=true);
-  try{return await auth.authenticate(localizedReason:'Unlock Vedora using your phone fingerprint, face or screen lock',options:const AuthenticationOptions(stickyAuth:true));}
+  try{return await auth.authenticate(localizedReason:'Confirm your device security for Vedora',options:const AuthenticationOptions(stickyAuth:true));}
   catch(_){if(mounted)setState(()=>error='Device authentication unavailable. Set a screen lock in phone settings.');return false;}
   finally{if(mounted)setState(()=>authenticating=false);}
  }
- Future<void> unlock()async{if(await verify()&&mounted)setState((){locked=false;error='';});}
- Future<void> toggle()async{
-  if(!ready||authenticating||!await verify()||!mounted)return;
-  try{await api.storage.write(key:key,value:(!enabled).toString());if(mounted)setState((){enabled=!enabled;locked=false;error='';});}
-  catch(_){if(mounted)setState(()=>error='Could not save app lock setting.');}
+ Future<void> resetAttempts()async{await api.storage.delete(key:attemptKey);failures=0;blockedUntil=0;}
+ Future<void> unlock()async{
+  if(!await verify()||!mounted)return;
+  try{await resetAttempts();}catch(_){}
+  if(mounted)setState((){locked=false;error='';pinInput.clear();});
+ }
+ Future<void> unlockPin()async{
+  if(checkingPin||pin.isEmpty)return;
+  if(DateTime.now().millisecondsSinceEpoch<blockedUntil){setState(()=>error='Too many attempts. Wait 30 seconds or use device security.');return;}
+  setState(()=>checkingPin=true);
+  try{
+   final entered=pinInput.text;int mismatch=entered.length^pin.length;
+   for(var i=0;i<pin.length;i++){mismatch|=pin.codeUnitAt(i)^(i<entered.length?entered.codeUnitAt(i):0);}
+   pinInput.clear();
+   if(mismatch==0){await resetAttempts();if(mounted)setState((){locked=false;error='';});return;}
+   failures++;
+   if(failures>=5){blockedUntil=DateTime.now().millisecondsSinceEpoch+30000;failures=0;}
+   await api.storage.write(key:attemptKey,value:jsonEncode({'failures':failures,'until':blockedUntil}));
+   if(mounted)setState(()=>error=blockedUntil>DateTime.now().millisecondsSinceEpoch?'Too many attempts. Wait 30 seconds or use device security.':'Incorrect PIN.');
+  }catch(_){if(mounted)setState(()=>error='Could not verify PIN securely. Use device security.');}
+  finally{if(mounted)setState(()=>checkingPin=false);}
+ }
+ Future<void> configure(BuildContext source)async{
+  if(!ready||authenticating||!await verify()||!source.mounted||!mounted)return;
+  var nextEnabled=enabled,nextDelay=delay,usePin=pin.isNotEmpty;
+  final p=TextEditingController(),confirmation=TextEditingController();
+  String warning='';
+  final accepted=await showDialog<bool>(context:source,builder:(ctx)=>StatefulBuilder(builder:(ctx,update)=>AlertDialog(title:const Text('Vedora security'),content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
+   SwitchListTile(contentPadding:EdgeInsets.zero,title:const Text('App lock'),value:nextEnabled,onChanged:(v)=>update(()=>nextEnabled=v)),
+   if(nextEnabled)...[
+    SwitchListTile(contentPadding:EdgeInsets.zero,title:const Text('Separate 6-digit PIN'),subtitle:const Text('Phone fingerprint, face or passcode remains a recovery option.'),value:usePin,onChanged:(v)=>update(()=>usePin=v)),
+    if(usePin)...[
+     TextField(controller:p,obscureText:true,maxLength:6,keyboardType:TextInputType.number,decoration:InputDecoration(labelText:pin.isEmpty?'New PIN':'Change PIN (optional)')),
+     TextField(controller:confirmation,obscureText:true,maxLength:6,keyboardType:TextInputType.number,decoration:const InputDecoration(labelText:'Confirm PIN')),
+    ],
+    DropdownButtonFormField<int>(initialValue:nextDelay,decoration:const InputDecoration(labelText:'Lock after leaving app'),items:const [DropdownMenuItem(value:0,child:Text('Immediately')),DropdownMenuItem(value:30,child:Text('30 seconds')),DropdownMenuItem(value:60,child:Text('1 minute')),DropdownMenuItem(value:300,child:Text('5 minutes'))],onChanged:(v)=>update(()=>nextDelay=v??0)),
+   ],
+   if(warning.isNotEmpty)Text(warning,style:TextStyle(color:Theme.of(ctx).colorScheme.error)),
+  ])),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancel')),FilledButton(onPressed:(){
+   if(nextEnabled&&usePin&&(p.text.isNotEmpty||pin.isEmpty)&&(!RegExp(r'^\d{6}$').hasMatch(p.text)||p.text!=confirmation.text)){update(()=>warning='Enter and confirm a matching 6-digit PIN.');return;}
+   Navigator.pop(ctx,true);
+  },child:const Text('Save'))])));
+  final nextPin=nextEnabled&&usePin?(p.text.isEmpty?pin:p.text):'';
+  p.dispose();confirmation.dispose();
+  if(accepted!=true||!mounted)return;
+  try{
+   await api.storage.write(key:key,value:jsonEncode({'enabled':nextEnabled,'delay':nextDelay,'pin':nextPin}));
+   await resetAttempts();
+   if(mounted)setState((){enabled=nextEnabled;delay=nextDelay;pin=nextPin;locked=false;covered=false;error='';});
+  }catch(_){if(mounted)setState(()=>error='Could not save app lock setting.');}
  }
  @override void didChangeAppLifecycleState(AppLifecycleState state){
-  if(enabled&&!authenticating&&(state==AppLifecycleState.paused||state==AppLifecycleState.hidden)&&mounted)setState(()=>locked=true);
+  if(!enabled||authenticating||!mounted)return;
+  if(state==AppLifecycleState.inactive||state==AppLifecycleState.hidden||state==AppLifecycleState.paused){
+   backgrounded??=DateTime.now();FocusManager.instance.primaryFocus?.unfocus();
+   setState((){covered=true;if(delay==0)locked=true;});
+  }else if(state==AppLifecycleState.resumed){
+   final elapsed=backgrounded==null?0:DateTime.now().difference(backgrounded!).inSeconds;
+   setState((){if(backgrounded!=null&&elapsed>=delay)locked=true;covered=false;backgrounded=null;});
+  }
  }
- @override void dispose(){WidgetsBinding.instance.removeObserver(this);super.dispose();}
+ @override void dispose(){WidgetsBinding.instance.removeObserver(this);pinInput.dispose();super.dispose();}
  @override Widget build(BuildContext context)=>Stack(fit:StackFit.expand,children:[
-  ExcludeSemantics(excluding:!ready||locked,child:IgnorePointer(ignoring:!ready||locked,child:widget.child)),
-  if(!ready||locked)Material(color:Theme.of(context).scaffoldBackgroundColor,child:SafeArea(child:Center(child:Padding(padding:const EdgeInsets.all(28),child:Column(mainAxisSize:MainAxisSize.min,children:[
+  ExcludeSemantics(excluding:!ready||locked||covered,child:ExcludeFocus(excluding:!ready||locked||covered,child:IgnorePointer(ignoring:!ready||locked||covered,child:widget.child))),
+  if(!ready||locked||covered)Material(color:Theme.of(context).scaffoldBackgroundColor,child:SafeArea(child:Center(child:SingleChildScrollView(padding:const EdgeInsets.all(28),child:Column(mainAxisSize:MainAxisSize.min,children:[
    const Icon(Icons.lock_outline,size:64),const SizedBox(height:20),const Text('Vedora app lock',style:TextStyle(fontSize:24,fontWeight:FontWeight.bold)),
    if(error.isNotEmpty)Text(error,textAlign:TextAlign.center),
-   if(ready)FilledButton.icon(onPressed:authenticating?null:unlock,icon:const Icon(Icons.fingerprint),label:const Text('Unlock with device security'))
-   else if(error.isNotEmpty)TextButton(onPressed:restore,child:const Text('Try again'))
-   else const CircularProgressIndicator(),
+   if(ready&&!covered&&pin.isNotEmpty)...[
+    TextField(controller:pinInput,obscureText:true,maxLength:6,keyboardType:TextInputType.number,decoration:const InputDecoration(labelText:'Vedora PIN'),onSubmitted:(_)=>unlockPin()),
+    FilledButton(onPressed:checkingPin?null:unlockPin,child:const Text('Unlock with PIN')),
+   ],
+   if(ready&&!covered)FilledButton.icon(onPressed:authenticating?null:unlock,icon:const Icon(Icons.fingerprint),label:const Text('Unlock with device security'))
+   else if(!ready&&error.isNotEmpty)TextButton(onPressed:restore,child:const Text('Try again'))
+   else if(!ready)const CircularProgressIndicator(),
   ]))))),
  ]);
 }
@@ -423,6 +488,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
    Row(children:[MetricCard('Today’s appointments',signedIn?todays.length.toString():'—',Icons.calendar_month,const Color(0xffffecd0)),MetricCard('Verified earnings · all time',signedIn?money(metrics['paid']):'—',Icons.payments_outlined,const Color(0xffffe3b5))]),
    Row(children:[MetricCard('Confirmed bookings',signedIn?str(metrics['bookings'],'0'):'—',Icons.event_available,const Color(0xfff4eefb)),MetricCard('Customers',signedIn?customers.length.toString():'—',Icons.people_outline,const Color(0xffedf7ed))]),
    const SectionTitle('Quick actions'),
+   if(signedIn&&!preview)FilledButton.icon(onPressed:()=>scheduleSeries(),icon:const Icon(Icons.event_available),label:const Text('Book customer appointment')),
    Row(children:[QuickTile('Availability',Icons.event_available,addSlot),QuickTile('Products',Icons.inventory_2_outlined,()=>go(2)),QuickTile('Bookings',Icons.calendar_today,()=>go(1)),QuickTile('Settings',Icons.settings_outlined,()=>go(4))]),
    if(signedIn)...[
    SectionTitle('UPI payment reviews',action:'Settings',onTap:paymentSettings),
@@ -443,11 +509,24 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
   ];
  }
  Widget productTile(Json p)=>Card(color:Colors.white,child:ListTile(leading:ClipRRect(borderRadius:BorderRadius.circular(8),child:p['image']!=null?Image.memory(base64Decode(str(p['image'])),width:62,height:62,fit:BoxFit.cover):Image.asset(photoAsset(p['art']),width:62,height:62,fit:BoxFit.cover)),title:Text(str(p['name'])),subtitle:Text(money(p['price'])+' · '+str(p['stock'])+' in stock'),trailing:TextButton(onPressed:ownerApp?()=>editProduct(p):(p['stock'] is num&&p['stock']>0?()=>buy(p):null),child:Text(ownerApp?'Edit':'Order'))));
+ Future<void> scheduleSeries({bool manage=false})async{
+  if(!await requireAccount()||!mounted)return;
+  if(preview){notify('Live appointments are unavailable in this build.');return;}
+  try{
+   final fees=ownerApp?object(await api.call('/pandit/prices')):object(pandits.isEmpty?null:pandits.first['service_prices']);
+   final names=ownerApp?fees.keys.toList():serviceNames();
+   if(!mounted)return;
+   if(!manage&&(names.isEmpty||(ownerApp&&customers.isEmpty))){notify('Publish services and link a customer first.');return;}
+   final changed=await Navigator.push<bool>(context,MaterialPageRoute(builder:(_)=>SeriesPage(api:api,customers:customers,names:names,fees:fees,provider:pandits.isEmpty?'':str(pandits.first['id']),manage:manage)));
+   if(changed==true&&mounted)await load();
+  }catch(e){if(mounted)notify(e.toString());}
+ }
  List<Widget> pages(){
   if(tab==0)return ownerApp?ownerHome():customerHome();
   if(tab==1)return [
    SectionTitle(ownerApp?'Bookings & availability':'My bookings'),
    if(ownerApp)...[FilledButton.icon(onPressed:regularAvailability,icon:const Icon(Icons.event_repeat),label:const Text('Regular availability')),OutlinedButton.icon(onPressed:()=>addSlot(),icon:const Icon(Icons.add),label:const Text('Add individual slot'))],
+   if(signedIn&&!preview)...[FilledButton.icon(onPressed:()=>scheduleSeries(),icon:const Icon(Icons.event_repeat),label:Text(ownerApp?'Book customer appointment':'Book recurring appointment')),OutlinedButton.icon(onPressed:()=>scheduleSeries(manage:true),icon:const Icon(Icons.calendar_month),label:const Text('Manage booking series'))],
    if(!signedIn)const EmptyPanel('Sign in to view your bookings.'),
    if(signedIn&&orders.isEmpty)const EmptyPanel('No bookings yet.'),
    for(final o in orders)...[orderTile(o,trailing:!ownerApp&&o['balance'] is num&&o['balance']>0&&['confirmed','pending'].contains(o['status'])?TextButton(onPressed:()=>payBalance(o),child:const Text('Pay balance')):null),if(!ownerApp&&o['kind']=='appointment')Align(alignment:Alignment.centerRight,child:TextButton.icon(onPressed:()=>repeatBooking(o),icon:const Icon(Icons.repeat),label:const Text('Book again')))],
@@ -491,7 +570,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
     }),
    ),
    if(signedIn&&push.enabled)OutlinedButton.icon(onPressed:busy?null:()async{try{await push.test();if(mounted)notify('Test notification queued. Check your phone notification bar.');}catch(e){if(mounted)notify(e.toString().replaceFirst('Exception: ',''));}},icon:const Icon(Icons.notifications_active_outlined),label:const Text('Send test notification')),
-   ListTile(leading:const Icon(Icons.lock_outline),title:const Text('App lock'),subtitle:const Text('Fingerprint, Face ID or phone passcode'),onTap:()async{final lock=AppLock.of(context);await lock.toggle();if(mounted)notify(lock.enabled?'App lock enabled':'App lock disabled');}),
+   ListTile(leading:const Icon(Icons.lock_outline),title:const Text('App lock'),subtitle:const Text('App PIN, fingerprint, Face ID and auto-lock'),onTap:()async{final lock=AppLock.of(context);await lock.configure(context);}),
    ListTile(leading:const Icon(Icons.privacy_tip_outlined),title:const Text('Privacy policy'),onTap:()async{try{if(!await launchUrl(Uri.parse(origin+'/static/privacy.html')))notify('Could not open privacy policy.');}catch(_){notify('Could not open privacy policy.');}}),
    ListTile(leading:const Icon(Icons.system_update_alt),title:const Text('Check app updates'),onTap:checkUpdate),
    ExpansionTile(title:const Text('Photography credits'),children:[FutureBuilder<String>(future:DefaultAssetBundle.of(context).loadString('assets/photos/CREDITS.txt'),builder:(ctx,s)=>Padding(padding:const EdgeInsets.all(14),child:SelectableText(s.data??'Loading credits…')))]),
@@ -529,4 +608,84 @@ class _ChatPageState extends State<ChatPage>{
  Future<void> attach()async{if(sending)return;try{final result=await FilePicker.platform.pickFiles(type:FileType.custom,allowedExtensions:['pdf','png','jpg','jpeg'],withData:true);if(result==null||!mounted)return;final f=result.files.single;if(f.bytes==null||f.size>5*1024*1024)throw Exception('Choose a file under 5 MB.');setState(()=>sending=true);await widget.api.call(path+'/attachments',body:{'filename':f.name,'content':base64Encode(f.bytes!)});await refresh();}catch(e){if(mounted)setState(()=>error=e.toString());}finally{if(mounted)setState(()=>sending=false);}}
  Future<void> openAttachment(Json m)async{try{final data=object(await widget.api.call(path+'/attachments/'+Uri.encodeComponent(str(m['id']))));final bytes=base64Decode(str(data['content']));if(!mounted)return;final name=str(data['filename'],'attachment');await showDialog<void>(context:context,builder:(ctx)=>AlertDialog(title:Text(name),content:str(data['mime']).startsWith('image/')?InteractiveViewer(child:Image.memory(bytes,fit:BoxFit.contain)):const Text('PDF document. Save to your device to open it.'),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Close')),FilledButton(onPressed:()async{try{final saved=await FilePicker.platform.saveFile(fileName:name,bytes:bytes);if(ctx.mounted&&saved!=null)Navigator.pop(ctx);}catch(e){if(mounted)setState(()=>error=e.toString());}},child:const Text('Save file'))]));}catch(e){if(mounted)setState(()=>error=e.toString());}}
  @override Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:Text(str(widget.chat['name'],'Conversation'))),body:SafeArea(child:Column(children:[if(error.isNotEmpty)Text(error),Expanded(child:ListView(padding:const EdgeInsets.all(12),children:[if(messages.isEmpty)const EmptyPanel('No messages yet.'),for(final m in messages)Align(alignment:m['mine']==true||m['mine']==1?Alignment.centerRight:Alignment.centerLeft,child:Card(color:m['mine']==true||m['mine']==1?const Color(0xffffe4bc):Colors.white,child:Padding(padding:const EdgeInsets.all(12),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text(str(m['body'])),if(m['filename']!=null)TextButton.icon(onPressed:()=>openAttachment(m),icon:const Icon(Icons.download),label:const Text('Preview / save')),if((m['mine']==true||m['mine']==1)&&m['filename']==null)TextButton(onPressed:()=>edit(m),child:const Text('Edit')),Text(stamp(m['created'])+(m['edited_at']!=null?' · Edited':''),style:const TextStyle(fontSize:10))]))))])),Padding(padding:const EdgeInsets.all(10),child:Row(children:[IconButton(tooltip:'Attach file',onPressed:sending?null:attach,icon:const Icon(Icons.attach_file)),Expanded(child:TextField(controller:controller,maxLength:2000,decoration:const InputDecoration(hintText:'Write a message'))),IconButton(onPressed:sending?null:send,icon:const Icon(Icons.send))]))])));
+}
+
+class SeriesPage extends StatefulWidget{
+ final Api api;final List<Json> customers;final List<String> names;final Json fees;final String provider;final bool manage;
+ const SeriesPage({super.key,required this.api,required this.customers,required this.names,required this.fees,required this.provider,required this.manage});
+ @override State<SeriesPage> createState()=>_SeriesPageState();
+}
+class _SeriesPageState extends State<SeriesPage>{
+ final venue=TextEditingController(),notes=TextEditingController();
+ late String customer,ceremony,frequency;
+ int duration=60,count=7;
+ DateTime? selected;
+ List<Json> free=[],series=[];
+ bool busy=false,loading=false,changed=false;
+ String error='';
+ static const frequencies={'once':'One appointment','daily':'Every day','alternate':'Alternate days','weekly':'Every week','monthly':'Every month'};
+ @override void initState(){super.initState();customer=widget.customers.isEmpty?'':str(widget.customers.first['id']);ceremony=widget.names.isEmpty?'':widget.names.first;frequency=ownerApp?'once':'daily';if(widget.manage){loadSeries();}else if(!ownerApp){loadSlots();}}
+ @override void dispose(){venue.dispose();notes.dispose();super.dispose();}
+ Future<void> loadSeries()async{
+  setState(()=>loading=true);
+  try{final data=records(await widget.api.call('/appointment-series'));if(mounted)setState(()=>series=data);}catch(e){if(mounted)setState(()=>error=e.toString());}finally{if(mounted)setState(()=>loading=false);}
+ }
+ Future<void> loadSlots()async{
+  final d=duration;
+  setState((){loading=true;selected=null;free=[];error='';});
+  try{final data=records(await widget.api.call('/pandits/'+Uri.encodeComponent(widget.provider)+'/slots?duration=$d'));if(mounted&&d==duration)setState(()=>free=data.where((s)=>s['start'] is num&&s['end'] is num&&((s['end'] as num)-(s['start'] as num))==d*60).toList());}catch(e){if(mounted&&d==duration)setState(()=>error=e.toString());}finally{if(mounted&&d==duration)setState(()=>loading=false);}
+ }
+ Future<void> pickStart()async{
+  final now=DateTime.now().toUtc().add(const Duration(hours:5,minutes:30));
+  final today=DateTime(now.year,now.month,now.day);
+  final date=await showDatePicker(context:context,initialDate:today,firstDate:today,lastDate:today.add(const Duration(days:365)));
+  if(date==null||!mounted)return;
+  final tm=await showTimePicker(context:context,initialTime:TimeOfDay(hour:now.hour,minute:now.minute));
+  if(tm==null||!mounted)return;
+  setState(()=>selected=DateTime.utc(date.year,date.month,date.day,tm.hour,tm.minute).subtract(const Duration(hours:5,minutes:30)));
+ }
+ Future<void> submit()async{
+  if(busy||selected==null||venue.text.trim().length<10||ceremony.isEmpty){setState(()=>error='Choose service, time and complete address.');return;}
+  if(!selected!.isAfter(DateTime.now())){setState(()=>error='Choose a future time.');return;}
+  final n=frequency=='once'?1:count;
+  final accepted=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:const Text('Confirm appointments'),content:Text('$n appointment(s), $ceremony. Fee per appointment: '+money(widget.fees[ceremony])+'. Bookings are unpaid (pay later). All dates must be available.'),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancel')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Confirm'))]));
+  if(accepted!=true||!mounted)return;
+  setState((){busy=true;error='';});
+  try{
+   final result=object(await widget.api.call('/appointment-series',body:{'customer_id':customer,'ceremony':ceremony,'start':selected!.toUtc().toIso8601String(),'duration':duration,'frequency':frequency,'count':n,'venue':venue.text.trim(),'notes':notes.text.trim(),'expected_unit_total':widget.fees[ceremony]}));
+   if(mounted){ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(str(result['count'])+' appointments confirmed; payment due.')));Navigator.pop(context,true);}
+  }catch(e){if(mounted)setState(()=>error=e.toString());}finally{if(mounted)setState(()=>busy=false);}
+ }
+ Future<void> cancel(Json item)async{
+  final accepted=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:const Text('Cancel booking series?'),content:const Text('Only eligible future unpaid appointments are cancelled. Paid bookings and appointments within the notice period are retained.'),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Keep')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Cancel eligible appointments'))]));
+  if(accepted!=true||!mounted)return;
+  setState(()=>busy=true);
+  try{final result=object(await widget.api.call('/appointment-series/'+Uri.encodeComponent(str(item['id']))+'/cancel',body:{}));if(mounted){changed=true;ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text('Cancelled: '+str(result['cancelled'])+' · Retained: '+str(result['retained']))));await loadSeries();}}catch(e){if(mounted)setState(()=>error=e.toString());}finally{if(mounted)setState(()=>busy=false);}
+ }
+ @override Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:Text(widget.manage?'Booking series':ownerApp?'Book customer':'Recurring appointment'),leading:IconButton(icon:const Icon(Icons.arrow_back),onPressed:()=>Navigator.pop(context,changed))),body:SafeArea(child:ListView(padding:const EdgeInsets.all(16),children:[
+  if(error.isNotEmpty)Text(error,style:TextStyle(color:Theme.of(context).colorScheme.error)),
+  if(loading)const LinearProgressIndicator(),
+  if(widget.manage)...[
+   if(series.isEmpty&&!loading)const EmptyPanel('No booking series.'),
+   for(final item in series)Card(child:ListTile(title:Text(frequencies[item['frequency']]??str(item['frequency'])),subtitle:Text(str(item['customer'])+' · '+str(item['remaining'])+' confirmed'),trailing:TextButton(onPressed:busy||item['remaining']==0?null:()=>cancel(item),child:const Text('Cancel series')))),
+   OutlinedButton(onPressed:busy?null:loadSeries,child:const Text('Refresh')),
+  ]else...[
+   if(ownerApp)DropdownButtonFormField<String>(initialValue:customer,decoration:const InputDecoration(labelText:'Customer'),items:widget.customers.map((u)=>DropdownMenuItem(value:str(u['id']),child:Text(str(u['name'])))).toList(),onChanged:busy?null:(v)=>setState(()=>customer=v??customer)),
+   DropdownButtonFormField<String>(initialValue:ceremony,decoration:const InputDecoration(labelText:'Puja service'),items:widget.names.map((n)=>DropdownMenuItem(value:n,child:Text(n))).toList(),onChanged:busy?null:(v)=>setState(()=>ceremony=v??ceremony)),
+   DropdownButtonFormField<int>(initialValue:duration,decoration:const InputDecoration(labelText:'Duration'),items:[for(final d in [15,30,45,60,90,120,180])DropdownMenuItem(value:d,child:Text('$d minutes'))],onChanged:busy?null:(v){setState(()=>duration=v??60);if(!ownerApp)loadSlots();}),
+   DropdownButtonFormField<String>(initialValue:frequency,decoration:const InputDecoration(labelText:'Repeat'),items:frequencies.entries.map((e)=>DropdownMenuItem(value:e.key,child:Text(e.value))).toList(),onChanged:busy?null:(v)=>setState(()=>frequency=v??'once')),
+   if(frequency!='once')DropdownButtonFormField<int>(initialValue:count,decoration:const InputDecoration(labelText:'Number of appointments'),items:[for(var i=2;i<=30;i++)DropdownMenuItem(value:i,child:Text('$i'))],onChanged:busy?null:(v)=>setState(()=>count=v??7)),
+   if(ownerApp)ListTile(title:Text(selected==null?'Choose start date and time (IST)':stamp(selected!.millisecondsSinceEpoch~/1000)),trailing:const Icon(Icons.calendar_month),onTap:busy?null:pickStart)
+   else...[
+    const Text('Select an available first appointment'),
+    if(!loading&&free.isEmpty)const EmptyPanel('No available slots for this duration.'),
+    if(free.isNotEmpty)DropdownButtonFormField<DateTime>(key:ValueKey(duration),initialValue:selected,isExpanded:true,decoration:const InputDecoration(labelText:'Start time (IST)'),items:[for(final x in free)DropdownMenuItem(value:DateTime.fromMillisecondsSinceEpoch((x['start'] as num).toInt()*1000,isUtc:true),child:Text(stamp(x['start'])))],onChanged:busy?null:(v)=>setState(()=>selected=v)),
+   ],
+   TextField(controller:venue,decoration:const InputDecoration(labelText:'Full ceremony address'),maxLength:300,maxLines:2),
+   TextField(controller:notes,decoration:const InputDecoration(labelText:'Notes (optional)'),maxLength:120),
+   Text('Pay later · '+money(widget.fees[ceremony])+' per appointment. All occurrences are reserved together or none are booked.'),
+   const SizedBox(height:16),
+   FilledButton(onPressed:busy||selected==null?null:submit,child:Text(busy?'Saving…':frequency=='once'?'Confirm appointment':'Confirm appointments')),
+  ],
+ ])));
 }
