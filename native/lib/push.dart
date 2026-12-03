@@ -76,15 +76,20 @@ class PushController {
   working=true;
   try{
    final target=account;
-   if(await api.storage.read(key:preferenceKey)!=target||target.isEmpty||disposed||account!=target)return;
+   final preference=await api.storage.read(key:preferenceKey);
+   if(preference=='disabled:$target'||target.isEmpty||disposed||account!=target)return;
    final f=FirebaseMessaging.instance;
-   final permission=await f.getNotificationSettings();
+   var permission=await f.getNotificationSettings();
+   if(permission.authorizationStatus==AuthorizationStatus.notDetermined&&preference!=target){
+    await api.storage.write(key:preferenceKey,value:target);
+    permission=await f.requestPermission(alert:true,badge:true,sound:true);
+   }
    if(permission.authorizationStatus!=AuthorizationStatus.authorized&&permission.authorizationStatus!=AuthorizationStatus.provisional){enabled=false;registeredToken='';return;}
    if(enabled&&registeredToken.isNotEmpty)return;
    enabled=true;
    await f.setAutoInitEnabled(true);
    final token=await deviceToken(f);
-   if(token!=null&&token.isNotEmpty)await register(token,target);else enabled=false;
+   if(token!=null&&token.isNotEmpty){await register(token,target);if(account==target&&registeredToken==token)await api.storage.write(key:preferenceKey,value:target);else enabled=false;}else enabled=false;
   }catch(_){enabled=false;registeredToken='';if(!disposed)report('Push registration unavailable. Live inbox remains available.');}
   finally{working=false;}
  }
@@ -113,15 +118,15 @@ class PushController {
   if(!enabled||registeredToken.isEmpty)throw StateError('Enable phone notifications first.');
   await api.call('/push/test',body:{});
  }
- Future<void> disable()async{
+ Future<void> disable({bool remember=true})async{
   enabled=false;registeredToken='';
   try{await local.cancelAll();}catch(_){}
-  try{await api.storage.delete(key:preferenceKey);}catch(_){}
+  try{if(remember&&account.isNotEmpty){await api.storage.write(key:preferenceKey,value:'disabled:$account');}else{await api.storage.delete(key:preferenceKey);}}catch(_){}
   if(!initialized)return;
   try{await api.call('/push/unregister',body:{});}catch(_){}
   try{await FirebaseMessaging.instance.setAutoInitEnabled(false);}catch(_){}
   try{await FirebaseMessaging.instance.deleteToken();}catch(_){}
  }
- Future<void> logout()async{await disable();account='';}
+ Future<void> logout()async{await disable(remember:false);account='';}
  void dispose(){disposed=true;foreground?.cancel();openedSubscription?.cancel();tokenSubscription?.cancel();}
 }
