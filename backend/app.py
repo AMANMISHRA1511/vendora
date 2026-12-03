@@ -1007,7 +1007,7 @@ def send_message(req:Request,id:str,data:dict):
         c.execute('INSERT INTO messages VALUES(?,?,?,?,?)',(mid,id,u['id'],body,now()))
         chat=one(c,'SELECT customer_id,pandit_id FROM chats WHERE id=?',(id,))
         recipient=chat['pandit_id'] if chat['customer_id']==u['id'] else chat['customer_id']
-        app_alert(c,recipient,'message:'+mid,'chat','New message from '+str(u['name'])[:80],'Tap to read the message in Vedora.',id)
+        app_alert(c,recipient,'message:'+mid,'chat','New message from '+str(u['name'])[:80],' '.join(body.split())[:180],id)
         return {'ok':True}
 @app.put('/api/chats/{id}/messages/{mid}')
 def edit_message(req:Request,id:str,mid:str,data:dict):
