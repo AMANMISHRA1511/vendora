@@ -273,7 +273,7 @@ def app_alert(c,user_id,event_key,kind,title,body,reference=''):
     devices=rows(c,'SELECT d.id FROM push_devices d JOIN sessions s ON s.token=d.session_hash AND s.user_id=d.user_id JOIN users u ON u.id=d.user_id WHERE d.user_id=? AND s.expires>? AND u.active=1',(user_id,now()))
     for d in devices:
         eid='push:'+alert_id+':'+d['id']
-        # The lock-screen message is intentionally generic. The private inbox requires authentication.
+        # Event labels and non-private summaries are displayed; conversation content stays private.
         payload={'id':eid,'device_id':d['id'],'user_id':user_id,'alert_id':alert_id}
         c.execute('INSERT OR IGNORE INTO outbox(id,event_id,channel,payload,next_attempt) VALUES(?,?,?,?,?)',(uid(),eid,'push',json.dumps(payload),now()))
 
@@ -393,7 +393,10 @@ def deliver(ch,payload):
         with transaction() as c:
             device=one(c,'SELECT d.token FROM push_devices d JOIN sessions s ON s.token=d.session_hash AND s.user_id=d.user_id JOIN users u ON u.id=d.user_id WHERE d.id=? AND d.user_id=? AND s.expires>? AND u.active=1',(payload['device_id'],payload['user_id'],now()))
         if not device:return False,'skip: device or session no longer active'
-        accepted=push_send(device['token'],payload['alert_id'])
+        with transaction() as c:
+            alert=one(c,'SELECT title,body FROM app_notifications WHERE id=? AND user_id=?',(payload['alert_id'],payload['user_id']))
+        if not alert:return False,'skip: alert no longer available'
+        accepted=push_send(device['token'],payload['alert_id'],alert['title'],alert['body'])
         if not accepted:
             with transaction(True) as c:c.execute('DELETE FROM push_devices WHERE id=? AND token=?',(payload['device_id'],device['token']))
             return False,'skip: Firebase unregistered device'
