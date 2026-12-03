@@ -132,6 +132,8 @@ def init_db():
     CREATE TABLE IF NOT EXISTS outbox(id TEXT PRIMARY KEY,event_id TEXT NOT NULL,channel TEXT NOT NULL,payload TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending',attempts INTEGER NOT NULL DEFAULT 0,next_attempt INTEGER NOT NULL,last_error TEXT NOT NULL DEFAULT '',UNIQUE(event_id,channel));
     CREATE TABLE IF NOT EXISTS chats(id TEXT PRIMARY KEY,customer_id TEXT NOT NULL REFERENCES users(id),pandit_id TEXT NOT NULL REFERENCES users(id),created INTEGER NOT NULL,UNIQUE(customer_id,pandit_id));
     CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY,chat_id TEXT NOT NULL REFERENCES chats(id),sender_id TEXT NOT NULL REFERENCES users(id),body TEXT NOT NULL,created INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS appointment_series(id TEXT PRIMARY KEY,provider_id TEXT NOT NULL REFERENCES users(id),customer_id TEXT NOT NULL REFERENCES users(id),frequency TEXT NOT NULL,created INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS appointment_series_orders(series_id TEXT NOT NULL REFERENCES appointment_series(id),order_id TEXT PRIMARY KEY REFERENCES orders(id));
     CREATE TABLE IF NOT EXISTS chat_message_edits(message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,edited_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS chat_attachments(message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,filename TEXT NOT NULL,mime TEXT NOT NULL,content TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS payment_settings(id INTEGER PRIMARY KEY CHECK(id=1),gateway_key TEXT NOT NULL,upi_id TEXT NOT NULL DEFAULT '',merchant_name TEXT NOT NULL DEFAULT 'Vedora',qr TEXT NOT NULL DEFAULT '',advance_percent INTEGER NOT NULL DEFAULT 30,allow_offline INTEGER NOT NULL DEFAULT 0);
@@ -744,6 +746,82 @@ def delete_slot(req:Request,id:str):
         u=me(req,c,('pandit',));expire(c)
         if not c.execute('DELETE FROM slots WHERE id=? AND pandit_id=? AND reserved_by IS NULL AND NOT EXISTS(SELECT 1 FROM orders WHERE slot_id=slots.id)',(id,u['id'])).rowcount:fail(409,'Slot is reserved or has booking history.')
         return {'ok':True}
+def occurrence_time(first,frequency,index):
+    if frequency=='monthly':
+        import calendar
+        month=first.month-1+index
+        year=first.year+month//12
+        month=month%12+1
+        return first.replace(year=year,month=month,day=min(first.day,calendar.monthrange(year,month)[1]))
+    return first+timedelta(days=index*{'once':1,'daily':1,'alternate':2,'weekly':7}[frequency])
+
+@app.post('/api/appointment-series')
+def create_appointment_series(req:Request,data:dict):
+    if STAGING or PRELAUNCH:fail(403,'Live appointments are not available here.')
+    frequency=data.get('frequency','once');count=data.get('count',1);duration=data.get('duration',60)
+    if frequency not in ('once','daily','alternate','weekly','monthly') or type(count)!=int or not 1<=count<=30 or (frequency=='once' and count!=1) or type(duration)!=int or duration not in DURATIONS:fail(400,'Choose a valid repeat schedule and duration.')
+    try:
+        first=datetime.fromisoformat(field(data,'start',16,40));first=first.replace(tzinfo=IST) if first.tzinfo is None else first.astimezone(IST)
+    except (ValueError,OverflowError):fail(400,'Invalid appointment time.')
+    venue=field(data,'venue',10,300);ceremony=field(data,'ceremony',2,80);notes=str(data.get('notes','')).strip()[:120]
+    address=(ceremony+' | '+venue+(' | '+notes if notes else ''))[:500]
+    with transaction(True) as c:
+        u=me(req,c,('customer','pandit','admin'));expire(c)
+        if u['role']=='customer':
+            customer=u;provider=session_provider(c,u)
+        else:
+            provider=u
+            customer=one(c,'SELECT cu.* FROM users cu JOIN customer_pandits l ON l.customer_id=cu.id WHERE cu.id=? AND l.pandit_id=? AND cu.active=1 AND cu.role=?',(field(data,'customer_id',1,64),u['id'],'customer'))
+        if not customer or not provider or not provider['active']:fail(404,'Linked customer or Pandit not found.')
+        if not merchant_settings(c,provider)['allow_offline']:fail(400,'Enable pay later before creating unpaid repeat or manual appointments.')
+        fees=service_prices(c,provider)
+        if ceremony not in fees or fees[ceremony]<100:fail(400,'Choose a published ceremony with a valid price.')
+        total=fees[ceremony];rule=one(c,'SELECT * FROM availability_rules WHERE pandit_id=?',(provider['id'],))
+        series=uid();ids=[]
+        c.execute('INSERT INTO appointment_series VALUES(?,?,?,?,?)',(series,provider['id'],customer['id'],frequency,now()))
+        for i in range(count):
+            dt=occurrence_time(first,frequency,i);start=int(dt.timestamp());end=start+duration*60
+            if start<=now() or end>now()+366*86400:fail(400,'Choose appointments within the next year.')
+            if one(c,'SELECT id FROM slots WHERE pandit_id=? AND reserved_by IS NOT NULL AND start<? AND end>?',(provider['id'],end,start)):fail(409,'Unavailable appointment: '+dt.strftime('%d %b %Y %H:%M')+' IST. No bookings were created.')
+            existing=one(c,'SELECT id,end,reserved_by FROM slots WHERE pandit_id=? AND start=?',(provider['id'],start))
+            if existing and (existing['end']!=end or existing['reserved_by']):fail(409,'The selected duration conflicts with an existing slot.')
+            if u['role']=='customer':
+                if rule:
+                    minute=dt.hour*60+dt.minute
+                    if dt.second or dt.microsecond or dt.weekday() not in json.loads(rule['days']) or minute<rule['opening'] or minute+duration>rule['closing'] or (minute-rule['opening'])%15:fail(409,'An occurrence falls outside the available hours.')
+                elif not existing:fail(409,'No published slot for '+dt.strftime('%d %b %Y %H:%M')+' IST.')
+            slot_id=existing['id'] if existing else uid()
+            if not existing:c.execute('INSERT INTO slots VALUES(?,?,?,?,NULL)',(slot_id,provider['id'],start,end))
+            oid=uid()
+            if not c.execute('UPDATE slots SET reserved_by=? WHERE id=? AND reserved_by IS NULL',(oid,slot_id)).rowcount:fail(409,'Appointment is no longer available.')
+            c.execute('INSERT INTO orders(id,user_id,kind,slot_id,status,mode,total,expires,created,phone,notify,address) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',(oid,customer['id'],'appointment',slot_id,'pending','offline',total,min(now()+HOLD,start),now(),customer['phone'],int(bool(customer['notify'])),address))
+            c.execute('INSERT INTO order_providers VALUES(?,?)',(oid,provider['id']))
+            c.execute('INSERT INTO appointment_series_orders VALUES(?,?)',(series,oid))
+            confirm(c,one(c,'SELECT * FROM orders WHERE id=?',(oid,)))
+            ids.append(oid)
+        return {'id':series,'orders':ids,'count':len(ids),'status':'confirmed','payment_status':'unpaid'}
+
+@app.get('/api/appointment-series')
+def list_appointment_series(req:Request):
+    with transaction() as c:
+        u=me(req,c,('customer','pandit','admin'))
+        return rows(c,'SELECT s.*,cu.name AS customer,(SELECT COUNT(*) FROM appointment_series_orders a JOIN orders o ON o.id=a.order_id WHERE a.series_id=s.id AND o.status=?) AS remaining FROM appointment_series s JOIN users cu ON cu.id=s.customer_id WHERE s.customer_id=? OR s.provider_id=? ORDER BY s.created DESC',('confirmed',u['id'],u['id']))
+
+@app.post('/api/appointment-series/{id}/cancel')
+def cancel_appointment_series(req:Request,id:str):
+    with transaction(True) as c:
+        u=me(req,c,('customer','pandit','admin'))
+        series=one(c,'SELECT * FROM appointment_series WHERE id=? AND (customer_id=? OR provider_id=?)',(id,u['id'],u['id']))
+        if not series:fail(404,'Booking series not found.')
+        bookings=rows(c,'SELECT o.* FROM orders o JOIN appointment_series_orders a ON a.order_id=o.id JOIN slots s ON s.id=o.slot_id WHERE a.series_id=? AND o.status=? AND s.start>?',(id,'confirmed',now()))
+        cancelled=0
+        for o in bookings:
+            if not can_cancel(c,o):continue
+            c.execute('UPDATE slots SET reserved_by=NULL WHERE id=? AND reserved_by=?',(o['slot_id'],o['id']))
+            c.execute('UPDATE orders SET status=? WHERE id=?',('cancelled',o['id']))
+            order_alert(c,o,'cancelled');enqueue(c,one(c,'SELECT * FROM orders WHERE id=?',(o['id'],)),'cancelled');cancelled+=1
+        return {'cancelled':cancelled,'retained':len(bookings)-cancelled}
+
 @app.post('/api/orders')
 def create_order(req:Request,data:dict):
     kind=data.get('kind');mode=data.get('mode','offline')
@@ -951,7 +1029,8 @@ def send_attachment(req:Request,id:str,data:dict):
     if raw.startswith(b'%PDF-'):mime='application/pdf'
     elif raw.startswith(b'\x89PNG\r\n\x1a\n'):mime='image/png'
     elif raw.startswith(b'\xff\xd8\xff'):mime='image/jpeg'
-    else:fail(400,'Only PDF, PNG and JPEG files are supported.')
+    elif filename.lower().endswith('.m4a') and len(raw)>12 and raw[4:8]==b'ftyp':mime='audio/mp4'
+    else:fail(400,'Only PDF, PNG, JPEG and M4A voice notes are supported.')
     with transaction(True) as c:
         u=chat_access(c,req,id);mid=uid()
         c.execute('INSERT INTO messages VALUES(?,?,?,?,?)',(mid,id,u['id'],'Attachment: '+filename,now()))
