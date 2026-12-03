@@ -567,9 +567,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
     ListTile(leading:const Icon(Icons.edit_outlined),title:const Text('Business profile'),onTap:editProfile),
     ListTile(leading:const Icon(Icons.currency_rupee),title:const Text('Puja pricing'),onTap:editPrices),
     ListTile(leading:const Icon(Icons.account_balance_wallet_outlined),title:const Text('Payment settings'),onTap:paymentSettings),
-    const SectionTitle('Notification delivery'),
-    if(records(admin['notifications']).isEmpty)const EmptyPanel('No notification records.'),
-    for(final n in records(admin['notifications']).take(20))ListTile(title:Text(str(n['title'])),subtitle:Text(str(n['body']))),
    ],OutlinedButton(onPressed:logout,child:const Text('Sign out'))],
    if(signedIn)ListTile(
     leading:const Icon(Icons.notifications_active_outlined),
@@ -585,7 +582,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
    ListTile(leading:const Icon(Icons.lock_outline),title:const Text('App lock'),subtitle:const Text('App PIN, fingerprint, Face ID and auto-lock'),onTap:()async{final lock=AppLock.of(context);await lock.configure(context);}),
    ListTile(leading:const Icon(Icons.privacy_tip_outlined),title:const Text('Privacy policy'),onTap:()async{try{if(!await launchUrl(Uri.parse(origin+'/static/privacy.html')))notify('Could not open privacy policy.');}catch(_){notify('Could not open privacy policy.');}}),
    ListTile(leading:const Icon(Icons.system_update_alt),title:const Text('Check app updates'),onTap:checkUpdate),
-   ExpansionTile(title:const Text('Photography credits'),children:[FutureBuilder<String>(future:DefaultAssetBundle.of(context).loadString('assets/photos/CREDITS.txt'),builder:(ctx,s)=>Padding(padding:const EdgeInsets.all(14),child:SelectableText(s.data??'Loading credits…')))]),
+   ListTile(leading:const Icon(Icons.info_outline),title:const Text('About Vedora'),onTap:()=>showDialog<void>(context:context,builder:(ctx)=>AlertDialog(title:const Text('About Vedora'),content:SingleChildScrollView(child:FutureBuilder<String>(future:DefaultAssetBundle.of(ctx).loadString('assets/photos/CREDITS.txt'),builder:(ctx,s)=>SelectableText(s.data??'Loading image licenses…'))),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Close'))]))),
   ];
  }
  @override Widget build(BuildContext context)=>Scaffold(
