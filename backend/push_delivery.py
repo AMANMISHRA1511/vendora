@@ -30,9 +30,13 @@ def send(token,alert_id,title='Vedora',body='You have a new update. Open the app
     project=os.environ['FIREBASE_PROJECT_ID'].strip()
     if not re.fullmatch(r'[a-z][a-z0-9-]{3,62}',project):raise ValueError('Invalid Firebase project ID')
     cred=credentials(os.environ['FIREBASE_SERVICE_ACCOUNT_JSON'])
+    is_call=title.startswith(('Incoming voice call from ','Incoming video call from '))
+    android_options={'tag':alert_id,'channel_id':'vedora_calls_v1' if is_call else 'vedora_alerts_v2','sound':'default','visibility':'PRIVATE','notification_priority':'PRIORITY_MAX' if is_call else 'PRIORITY_HIGH'}
+    android={'priority':'HIGH','notification':android_options}
+    if is_call:android['ttl']='60s'
     with AuthorizedSession(cred) as session:
         r=session.post('https://fcm.googleapis.com/v1/projects/'+project+'/messages:send',json={
-            'message':{'token':token,'notification':{'title':title,'body':body},'data':{'alert_id':alert_id},'android':{'priority':'HIGH','notification':{'tag':alert_id,'channel_id':'vedora_alerts_v2','sound':'default','visibility':'PRIVATE','notification_priority':'PRIORITY_HIGH'}},'apns':{'headers':{'apns-push-type':'alert','apns-priority':'10'},'payload':{'aps':{'sound':'default'}}}}
+            'message':{'token':token,'notification':{'title':title,'body':body},'data':{'alert_id':alert_id},'android':android,'apns':{'headers':{'apns-push-type':'alert','apns-priority':'10'},'payload':{'aps':{'sound':'default'}}}}
         },timeout=12)
         if r.status_code==404:
             try:
