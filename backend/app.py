@@ -132,6 +132,7 @@ def init_db():
     CREATE TABLE IF NOT EXISTS outbox(id TEXT PRIMARY KEY,event_id TEXT NOT NULL,channel TEXT NOT NULL,payload TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending',attempts INTEGER NOT NULL DEFAULT 0,next_attempt INTEGER NOT NULL,last_error TEXT NOT NULL DEFAULT '',UNIQUE(event_id,channel));
     CREATE TABLE IF NOT EXISTS chats(id TEXT PRIMARY KEY,customer_id TEXT NOT NULL REFERENCES users(id),pandit_id TEXT NOT NULL REFERENCES users(id),created INTEGER NOT NULL,UNIQUE(customer_id,pandit_id));
     CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY,chat_id TEXT NOT NULL REFERENCES chats(id),sender_id TEXT NOT NULL REFERENCES users(id),body TEXT NOT NULL,created INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS chat_message_edits(message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,edited_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS chat_attachments(message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,filename TEXT NOT NULL,mime TEXT NOT NULL,content TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS payment_settings(id INTEGER PRIMARY KEY CHECK(id=1),gateway_key TEXT NOT NULL,upi_id TEXT NOT NULL DEFAULT '',merchant_name TEXT NOT NULL DEFAULT 'Vedora',qr TEXT NOT NULL DEFAULT '',advance_percent INTEGER NOT NULL DEFAULT 30,allow_offline INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS payments(id TEXT PRIMARY KEY,order_id TEXT NOT NULL REFERENCES orders(id),method TEXT NOT NULL CHECK(method IN ('online','manual')),amount INTEGER NOT NULL CHECK(amount>0),status TEXT NOT NULL,created INTEGER NOT NULL,expires INTEGER NOT NULL,gateway_order TEXT UNIQUE,gateway_payment TEXT UNIQUE,reference TEXT UNIQUE,upi_id TEXT NOT NULL DEFAULT '',merchant_name TEXT NOT NULL DEFAULT '',qr TEXT NOT NULL DEFAULT '');
@@ -914,7 +915,7 @@ def chat_access(c,req,id):
 @app.get('/api/chats/{id}')
 def messages(req:Request,id:str):
     with transaction() as c:
-        u=chat_access(c,req,id);return rows(c,'SELECT m.id,m.body,m.created,m.sender_id=? AS mine,a.filename,a.mime FROM messages m LEFT JOIN chat_attachments a ON a.message_id=m.id WHERE m.chat_id=? ORDER BY m.created,m.rowid LIMIT 500',(u['id'],id))
+        u=chat_access(c,req,id);return rows(c,'SELECT m.id,m.body,m.created,m.sender_id=? AS mine,a.filename,a.mime,e.edited_at FROM messages m LEFT JOIN chat_attachments a ON a.message_id=m.id LEFT JOIN chat_message_edits e ON e.message_id=m.id WHERE m.chat_id=? ORDER BY m.created,m.rowid LIMIT 500',(u['id'],id))
 @app.post('/api/chats/{id}')
 def send_message(req:Request,id:str,data:dict):
     body=field(data,'body',1,2000)
@@ -926,6 +927,18 @@ def send_message(req:Request,id:str,data:dict):
         recipient=chat['pandit_id'] if chat['customer_id']==u['id'] else chat['customer_id']
         app_alert(c,recipient,'message:'+mid,'chat','New message','You have a new message in your Vedora conversation.',id)
         return {'ok':True}
+@app.put('/api/chats/{id}/messages/{mid}')
+def edit_message(req:Request,id:str,mid:str,data:dict):
+    body=field(data,'body',1,2000)
+    if STAGING and body not in ('Namaste, is this slot available?', 'Yes, the slot is available.', 'What is included in the puja?', 'Thank you.'):fail(400,'Use a sample message in staging.')
+    with transaction(True) as c:
+        u=chat_access(c,req,id)
+        if not one(c,'SELECT id FROM messages WHERE id=? AND chat_id=? AND sender_id=?',(mid,id,u['id'])):fail(404,'Message not found.')
+        if one(c,'SELECT message_id FROM chat_attachments WHERE message_id=?',(mid,)):fail(400,'Attachments cannot be edited.')
+        c.execute('UPDATE messages SET body=? WHERE id=?',(body,mid))
+        c.execute('INSERT INTO chat_message_edits VALUES(?,?) ON CONFLICT(message_id) DO UPDATE SET edited_at=excluded.edited_at',(mid,now()))
+    return {'ok':True}
+
 @app.post('/api/chats/{id}/attachments')
 def send_attachment(req:Request,id:str,data:dict):
     if STAGING:fail(403,'Attachments are disabled in staging.')
