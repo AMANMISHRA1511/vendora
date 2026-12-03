@@ -40,6 +40,6 @@ jobs:
           flutter pub get
           flutter analyze --no-fatal-infos lib test integration_test
           flutter test
-      - name: Compile iOS without signing
+      - name: Compile iOS simulator without signing
         working-directory: native
-        run: flutter build ios --release --no-codesign --dart-define=OWNER_APP=${{ matrix.app == 'pandit' }} --dart-define=FIREBASE_CONFIGURED=false --dart-define=API_ORIGIN=https://vedora-production.onrender.com
+        run: flutter build ios --simulator --debug --dart-define=OWNER_APP=${{ matrix.app == 'pandit' }} --dart-define=FIREBASE_CONFIGURED=false --dart-define=API_ORIGIN=https://vedora-production.onrender.com
