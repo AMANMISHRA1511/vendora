@@ -167,7 +167,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
   fallback=Timer.periodic(const Duration(seconds:5),(_){if((!loaded||!live)&&WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed&&!busy&&!foregroundPending&&backgroundRefresh==null)requestRefresh();});
  }
  @override void didChangeAppLifecycleState(AppLifecycleState state){
-  if(state==AppLifecycleState.resumed){if(!preview&&feed.stopped)feed.start();requestRefresh();}
+  if(state==AppLifecycleState.resumed){if(!preview&&feed.stopped)feed.start();requestRefresh();unawaited(checkIncomingCalls());}
   else if(state==AppLifecycleState.paused||state==AppLifecycleState.detached){feed.stop();}
  }
  @override void dispose(){disposed=true;WidgetsBinding.instance.removeObserver(this);debounce?.cancel();fallback?.cancel();callWatch?.cancel();feed.stop();push.dispose();super.dispose();}
@@ -235,7 +235,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
    if(mounted&&!disposed){
     await push.restore(config,str(nextUser['id']));
     if(mounted)setState((){});
-    if(pushOpenPending&&nextUser['id']!=null&&mounted){pushOpenPending=false;WidgetsBinding.instance.addPostFrameCallback((_){if(mounted&&!disposed&&signedIn)openNotifications();});}
+    if(pushOpenPending&&nextUser['id']!=null&&mounted){pushOpenPending=false;WidgetsBinding.instance.addPostFrameCallback((_) async {if(!mounted||disposed||!signedIn)return;await checkIncomingCalls();if(mounted&&!disposed&&signedIn&&!VedoraCall.active)openNotifications();});}
    }
   },quiet:quiet);
  }
@@ -464,7 +464,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
   final lock=AppLock.of(context);if(!lock.ready||lock.locked||lock.covered)return;
   checkingCalls=true;
   try{final calls=records(await api.call('/calls/incoming'));if(!mounted||!signedIn||VedoraCall.active||calls.isEmpty||lock.locked||lock.covered||WidgetsBinding.instance.lifecycleState!=AppLifecycleState.resumed)return;
-   final c=calls.first;await VedoraCall.open(context,api:api,chatId:str(c['chat_id']),name:str(c['name'],'Vedora contact'),video:c['video']==1||c['video']==true,incomingId:str(c['id']));
+   final c=calls.first;unawaited(VedoraCall.open(context,api:api,chatId:str(c['chat_id']),name:str(c['name'],'Vedora contact'),video:c['video']==1||c['video']==true,incomingId:str(c['id'])));
   }catch(_){}finally{checkingCalls=false;}
  }
  Future<void> checkUpdate()async{
