@@ -471,9 +471,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
  Future<void> checkUpdate()async{
   try{
    const installedBuild=int.fromEnvironment('VEDORA_BUILD_CODE',defaultValue:14);
+   final audience=ownerApp?'pandit':'customer';
    Json v={};
-   try{v=object(await api.call('/app-version?audience='+(ownerApp?'pandit':'customer')).timeout(const Duration(seconds:8)));}catch(_){}
-   // Public release lookup uses no session cookies or account data.
+   try{v=object(await api.call('/app-version?audience='+audience).timeout(const Duration(seconds:8)));}catch(_){}
    if(v['native_version_code'] is! num||str(v['store_url']).isEmpty){
     final response=await http.get(Uri.https('api.github.com','/repos/AMANMISHRA1511/vendora/releases',{'per_page':'30'}),headers:{'Accept':'application/vnd.github+json'}).timeout(const Duration(seconds:12));
     if(response.statusCode!=200)throw StateError('Release lookup unavailable');
@@ -481,10 +481,17 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
     for(final release in records(jsonDecode(response.body))){
      if(release['draft']!=false||release['prerelease']!=false)continue;
      final tag=str(release['tag_name']);
-     final match=RegExp(r'^production-[0-9a-f]{12}-v([0-9]+)
+     final match=RegExp(r'^production-[0-9a-f]{12}-v([0-9]+)$').firstMatch(tag);
+     if(match==null)continue;
+     final code=int.tryParse(match.group(1)!)??0;
+     final assets=records(release['assets']).where((a)=>a['state']=='uploaded'&&a['size'] is num&&(a['size'] as num)>0).map((a)=>str(a['name'])).toSet();
+     if(code<=best||!assets.containsAll(['Vedora-customer-release.apk','Vedora-pandit-release.apk','Vedora-customer-release.apk.sha256','Vedora-pandit-release.apk.sha256']))continue;
+     best=code;
+     v={'native_version_code':code,'store_url':'https://github.com/AMANMISHRA1511/vendora/releases/download/'+tag+'/Vedora-'+audience+'-release.apk'};
+    }
+   }
    final u=Uri.tryParse(str(v['store_url']));
-   final audience=ownerApp?'pandit':'customer';
-   final trusted=u!=null&&u.scheme=='https'&&u.userInfo.isEmpty&&(u.host=='uptodown.com'||u.host.endsWith('.uptodown.com')||u.host=='play.google.com'||(u.host=='github.com'&&RegExp(r'^/AMANMISHRA1511/vendora/releases/download/production-[0-9a-f]{12}-v[0-9]+/Vedora-(customer|pandit)-release\.apk$').hasMatch(u.path)&&u.path.endsWith('/Vedora-$audience-release.apk')));
+   final trusted=u!=null&&u.scheme=='https'&&u.userInfo.isEmpty&&(u.host=='uptodown.com'||u.host.endsWith('.uptodown.com')||u.host=='play.google.com'||(u.host=='github.com'&&RegExp(r'^/AMANMISHRA1511/vendora/releases/download/production-[0-9a-f]{12}-v[0-9]+/Vedora-(customer|pandit)-release\.apk$').hasMatch(u.path)&&u.path.endsWith('/Vedora-'+audience+'-release.apk')));
    if(v['native_version_code'] is num&&v['native_version_code']>installedBuild&&trusted){
     if(!mounted)return;
     final accept=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:const Text('Update available'),content:const Text('A newer verified production APK is available. Download and install it to keep your existing app up to date.'),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Later')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Update now'))]));
