@@ -474,7 +474,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
    final u=Uri.tryParse(str(v['store_url']));
    final audience=ownerApp?'pandit':'customer';
    final trusted=u!=null&&u.scheme=='https'&&u.userInfo.isEmpty&&(u.host=='uptodown.com'||u.host.endsWith('.uptodown.com')||u.host=='play.google.com'||(u.host=='github.com'&&RegExp(r'^/AMANMISHRA1511/vendora/releases/download/production-[0-9a-f]{12}-v[0-9]+/Vedora-(customer|pandit)-release\.apk$').hasMatch(u.path)&&u.path.endsWith('/Vedora-$audience-release.apk')));
-   if(v['native_version_code'] is num&&v['native_version_code']>installedBuild&&trusted&&u!=null){
+   if(v['native_version_code'] is num&&v['native_version_code']>installedBuild&&trusted){
     if(!mounted)return;
     final accept=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:const Text('Update available'),content:const Text('A newer verified production APK is available. Download and install it to keep your existing app up to date.'),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Later')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Update now'))]));
     if(accept==true&&!await launchUrl(u,mode:LaunchMode.externalApplication))notify('Could not open the download.');
