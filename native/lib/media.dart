@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
@@ -26,6 +27,29 @@ class VedoraCall extends StatefulWidget {
 }
 class _VedoraCallState extends State<VedoraCall> with WidgetsBindingObserver{
  final localView=RTCVideoRenderer(),remoteView=RTCVideoRenderer();
+ final ringtone=AudioPlayer();
+ Directory? ringtoneDir;
+ bool ringing=false;
+ Future<void> ring()async{
+  if(!incoming||closing||busy||ringing)return;
+  ringing=true;
+  try{
+   final dir=await (await getTemporaryDirectory()).createTemp('vedora-ring-');
+   ringtoneDir=dir;
+   if(!ringing||closing||!mounted){await dir.delete(recursive:true);return;}
+   // Generate a short audible two-tone cadence locally, without external media.
+   const rate=16000, samples=rate*3;
+   final bytes=ByteData(44+samples*2);
+   void tag(int offset,String value){for(var i=0;i<value.length;i++){bytes.setUint8(offset+i,value.codeUnitAt(i));}}
+   tag(0,'RIFF');bytes.setUint32(4,36+samples*2,Endian.little);tag(8,'WAVE');tag(12,'fmt ');bytes.setUint32(16,16,Endian.little);bytes.setUint16(20,1,Endian.little);bytes.setUint16(22,1,Endian.little);bytes.setUint32(24,rate,Endian.little);bytes.setUint32(28,rate*2,Endian.little);bytes.setUint16(32,2,Endian.little);bytes.setUint16(34,16,Endian.little);tag(36,'data');bytes.setUint32(40,samples*2,Endian.little);
+   for(var i=0;i<samples;i++){final t=i/rate;final tone=t<0.4||(t>=0.55&&t<0.95);final v=tone?(7000*(sin(2*pi*440*t)+sin(2*pi*480*t))).round():0;bytes.setInt16(44+i*2,v,Endian.little);}
+   final file=await File('${dir.path}/ring.wav').writeAsBytes(bytes.buffer.asUint8List());
+   if(!ringing||closing||!mounted)return;
+   await ringtone.setFilePath(file.path);if(!ringing||closing||!mounted)return;
+   await ringtone.setLoopMode(LoopMode.one);if(ringing&&!closing&&mounted)unawaited(ringtone.play().catchError((Object _){}));
+  }catch(_){ringing=false;}
+ }
+ Future<void> stopRing()async{ringing=false;try{await ringtone.stop();}catch(_){}}
  RTCPeerConnection? pc;
  MediaStream? local;
  Timer? polling,clock;
@@ -39,7 +63,7 @@ class _VedoraCallState extends State<VedoraCall> with WidgetsBindingObserver{
   super.initState();WidgetsBinding.instance.addObserver(this);
   callId=widget.incomingId;status=incoming?'Incoming call':'Preparing call';
   if(!incoming){WidgetsBinding.instance.addPostFrameCallback((_){if(mounted)start();});}
-  else{polling=Timer.periodic(const Duration(seconds:2),(_)=>poll());poll();}
+  else{unawaited(ring());polling=Timer.periodic(const Duration(seconds:2),(_)=>poll());poll();}
  }
  Future<void> prepare()async{
   stage='network configuration';
@@ -84,6 +108,7 @@ class _VedoraCallState extends State<VedoraCall> with WidgetsBindingObserver{
   if(busy||closing)return;
   setState((){busy=true;error='';status=incoming?'Connecting…':'Preparing media…';});
   try{
+   await stopRing();
    await prepare();
    if(incoming){
     final offer=object(await widget.api.call(endpoint));
@@ -132,7 +157,7 @@ class _VedoraCallState extends State<VedoraCall> with WidgetsBindingObserver{
  }
  Future<void> endSignal()async{if(callId.isNotEmpty){try{await widget.api.call(endpoint+'/end',body:{});}catch(_){}}}
  Future<void> release()async{
-  polling?.cancel();clock?.cancel();final stream=local;local=null;final conn=pc;pc=null;
+  await stopRing();polling?.cancel();clock?.cancel();final stream=local;local=null;final conn=pc;pc=null;
   if(renderersReady){localView.srcObject=null;remoteView.srcObject=null;}
   if(stream!=null){for(final track in stream.getTracks()){try{await track.stop();}catch(_){}}await stream.dispose();}
   if(conn!=null){await conn.close();await conn.dispose();}
@@ -147,7 +172,7 @@ class _VedoraCallState extends State<VedoraCall> with WidgetsBindingObserver{
  Future<void> toggleCamera()async{final stream=local;if(stream==null)return;setState(()=>camera=!camera);for(final t in stream.getVideoTracks()){t.enabled=camera;}}
  Future<void> toggleSpeaker()async{try{await Helper.setSpeakerphoneOn(!speaker);if(mounted)setState(()=>speaker=!speaker);}catch(e){if(mounted)setState(()=>error=e.toString());}}
  @override void didChangeAppLifecycleState(AppLifecycleState state){if(state==AppLifecycleState.detached||(state==AppLifecycleState.paused&&connectedAt!=null)){if(!closing){if(mounted)setState(()=>status='Call ended when app left foreground');unawaited(finish(closePage:false));}}}
- @override void dispose(){WidgetsBinding.instance.removeObserver(this);closing=true;unawaited(endSignal());unawaited(release().whenComplete(()async{if(renderersReady){await localView.dispose();await remoteView.dispose();}}));super.dispose();}
+ @override void dispose(){WidgetsBinding.instance.removeObserver(this);closing=true;unawaited(endSignal());unawaited(release().whenComplete(()async{if(renderersReady){await localView.dispose();await remoteView.dispose();}try{await ringtone.dispose();}catch(_){}try{await ringtoneDir?.delete(recursive:true);}catch(_){}}));super.dispose();}
  String get elapsed=>(seconds~/60).toString().padLeft(2,'0')+':'+(seconds%60).toString().padLeft(2,'0');
  @override Widget build(BuildContext context)=>Scaffold(
   appBar:AppBar(title:Text(widget.video?'Video call':'Voice call'),leading:IconButton(onPressed:()=>finish(),icon:const Icon(Icons.close))),
