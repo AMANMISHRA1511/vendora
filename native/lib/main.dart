@@ -699,7 +699,7 @@ class _SeriesPageState extends State<SeriesPage>{
   setState(()=>busy=true);
   try{final result=object(await widget.api.call('/appointment-series/'+Uri.encodeComponent(str(item['id']))+'/cancel',body:{}));if(mounted){changed=true;ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text('Cancelled: '+str(result['cancelled'])+' · Retained: '+str(result['retained']))));await loadSeries();}}catch(e){if(mounted)setState(()=>error=e.toString());}finally{if(mounted)setState(()=>busy=false);}
  }
- @override Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:Text(widget.manage?'Booking series':ownerApp?'Book customer':'Recurring appointment'),leading:IconButton(icon:const Icon(Icons.arrow_back),onPressed:()=>Navigator.pop(context,changed))),body:SafeArea(child:ListView(padding:const EdgeInsets.all(16),children:[
+ @override Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:Text(widget.manage?'Booking series':ownerApp?'Book customer':'Recurring appointment'),leading:IconButton(icon:const Icon(Icons.arrow_back),onPressed:()=>Navigator.pop(context,changed))),body:SafeArea(child:ListView(padding:const EdgeInsets.fromLTRB(20,20,20,32),children:[
   if(error.isNotEmpty)Text(error,style:TextStyle(color:Theme.of(context).colorScheme.error)),
   if(loading)const LinearProgressIndicator(),
   if(widget.manage)...[
@@ -707,20 +707,41 @@ class _SeriesPageState extends State<SeriesPage>{
    for(final item in series)Card(child:ListTile(title:Text(frequencies[item['frequency']]??str(item['frequency'])),subtitle:Text(str(item['customer'])+' · '+str(item['remaining'])+' confirmed'),trailing:TextButton(onPressed:busy||item['remaining']==0?null:()=>cancel(item),child:const Text('Cancel series')))),
    OutlinedButton(onPressed:busy?null:loadSeries,child:const Text('Refresh')),
   ]else...[
-   if(ownerApp)DropdownButtonFormField<String>(initialValue:customer,decoration:const InputDecoration(labelText:'Customer'),items:widget.customers.map((u)=>DropdownMenuItem(value:str(u['id']),child:Text(str(u['name'])))).toList(),onChanged:busy?null:(v)=>setState(()=>customer=v??customer)),
-   DropdownButtonFormField<String>(initialValue:ceremony,decoration:const InputDecoration(labelText:'Puja service'),items:widget.names.map((n)=>DropdownMenuItem(value:n,child:Text(n))).toList(),onChanged:busy?null:(v)=>setState(()=>ceremony=v??ceremony)),
-   DropdownButtonFormField<int>(initialValue:duration,decoration:const InputDecoration(labelText:'Duration'),items:[for(final d in [15,30,45,60,90,120,180])DropdownMenuItem(value:d,child:Text('$d minutes'))],onChanged:busy?null:(v){setState(()=>duration=v??60);if(!ownerApp)loadSlots();}),
-   DropdownButtonFormField<String>(initialValue:frequency,decoration:const InputDecoration(labelText:'Repeat'),items:frequencies.entries.map((e)=>DropdownMenuItem(value:e.key,child:Text(e.value))).toList(),onChanged:busy?null:(v)=>setState(()=>frequency=v??'once')),
-   if(frequency!='once')DropdownButtonFormField<int>(initialValue:count,decoration:const InputDecoration(labelText:'Number of appointments'),items:[for(var i=2;i<=30;i++)DropdownMenuItem(value:i,child:Text('$i'))],onChanged:busy?null:(v)=>setState(()=>count=v??7)),
+   Text('Service details',style:Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight:FontWeight.w700)),
+   const SizedBox(height:18),
+   if(ownerApp)DropdownButtonFormField<String>(isExpanded:true,initialValue:customer,decoration:const InputDecoration(labelText:'Customer',floatingLabelBehavior:FloatingLabelBehavior.always,contentPadding:EdgeInsets.symmetric(horizontal:16,vertical:18)),items:widget.customers.map((u)=>DropdownMenuItem(value:str(u['id']),child:Text(str(u['name'])))).toList(),onChanged:busy?null:(v)=>setState(()=>customer=v??customer)),
+   const SizedBox(height:18),
+   DropdownButtonFormField<String>(isExpanded:true,initialValue:ceremony,decoration:const InputDecoration(labelText:'Puja service',floatingLabelBehavior:FloatingLabelBehavior.always,contentPadding:EdgeInsets.symmetric(horizontal:16,vertical:18)),items:widget.names.map((n)=>DropdownMenuItem(value:n,child:Text(n))).toList(),onChanged:busy?null:(v)=>setState(()=>ceremony=v??ceremony)),
+   const SizedBox(height:18),
+   DropdownButtonFormField<int>(isExpanded:true,initialValue:duration,decoration:const InputDecoration(labelText:'Duration',floatingLabelBehavior:FloatingLabelBehavior.always,contentPadding:EdgeInsets.symmetric(horizontal:16,vertical:18)),items:[for(final d in [15,30,45,60,90,120,180])DropdownMenuItem(value:d,child:Text('$d minutes'))],onChanged:busy?null:(v){setState(()=>duration=v??60);if(!ownerApp)loadSlots();}),
+   const SizedBox(height:18),
+   DropdownButtonFormField<String>(isExpanded:true,initialValue:frequency,decoration:const InputDecoration(labelText:'Repeat',floatingLabelBehavior:FloatingLabelBehavior.always,contentPadding:EdgeInsets.symmetric(horizontal:16,vertical:18)),items:frequencies.entries.map((e)=>DropdownMenuItem(value:e.key,child:Text(e.value))).toList(),onChanged:busy?null:(v)=>setState(()=>frequency=v??'once')),
+   const SizedBox(height:18),
+   if(frequency!='once')DropdownButtonFormField<int>(isExpanded:true,initialValue:count,decoration:const InputDecoration(labelText:'Number of appointments',floatingLabelBehavior:FloatingLabelBehavior.always,contentPadding:EdgeInsets.symmetric(horizontal:16,vertical:18)),items:[for(var i=2;i<=30;i++)DropdownMenuItem(value:i,child:Text('$i'))],onChanged:busy?null:(v)=>setState(()=>count=v??7)),
+   const SizedBox(height:24),
+   Text('Schedule',style:Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight:FontWeight.w700)),
+   const SizedBox(height:12),
    if(ownerApp)ListTile(title:Text(selected==null?'Choose start date and time (IST)':stamp(selected!.millisecondsSinceEpoch~/1000)),trailing:const Icon(Icons.calendar_month),onTap:busy?null:pickStart)
    else...[
     const Text('Select an available first appointment'),
+    const SizedBox(height:14),
     if(!loading&&free.isEmpty)const EmptyPanel('No available slots for this duration.'),
-    if(free.isNotEmpty)DropdownButtonFormField<DateTime>(key:ValueKey(duration),initialValue:selected,isExpanded:true,decoration:const InputDecoration(labelText:'Start time (IST)'),items:[for(final x in free)DropdownMenuItem(value:DateTime.fromMillisecondsSinceEpoch((x['start'] as num).toInt()*1000,isUtc:true),child:Text(stamp(x['start'])))],onChanged:busy?null:(v)=>setState(()=>selected=v)),
+    if(free.isNotEmpty)DropdownButtonFormField<DateTime>(key:ValueKey(duration),initialValue:selected,isExpanded:true,decoration:const InputDecoration(labelText:'Start time (IST)',floatingLabelBehavior:FloatingLabelBehavior.always,contentPadding:EdgeInsets.symmetric(horizontal:16,vertical:18)),items:[for(final x in free)DropdownMenuItem(value:DateTime.fromMillisecondsSinceEpoch((x['start'] as num).toInt()*1000,isUtc:true),child:Text(stamp(x['start'])))],onChanged:busy?null:(v)=>setState(()=>selected=v)),
    ],
-   TextField(controller:venue,decoration:const InputDecoration(labelText:'Full ceremony address'),maxLength:300,maxLines:2),
-   TextField(controller:notes,decoration:const InputDecoration(labelText:'Notes (optional)'),maxLength:120),
-   Text('Pay later · '+money(widget.fees[ceremony])+' per appointment. All occurrences are reserved together or none are booked.'),
+   const SizedBox(height:24),
+   Text('Ceremony location',style:Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight:FontWeight.w700)),
+   const SizedBox(height:16),
+   TextField(controller:venue,decoration:const InputDecoration(labelText:'Full ceremony address',floatingLabelBehavior:FloatingLabelBehavior.always,contentPadding:EdgeInsets.symmetric(horizontal:16,vertical:18)),maxLength:300,maxLines:2),
+   const SizedBox(height:10),
+   TextField(controller:notes,decoration:const InputDecoration(labelText:'Notes (optional)',floatingLabelBehavior:FloatingLabelBehavior.always,contentPadding:EdgeInsets.symmetric(horizontal:16,vertical:18)),maxLength:120),
+   const SizedBox(height:12),
+   Card(child:Padding(padding:const EdgeInsets.all(16),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+    Text('Booking summary',style:Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight:FontWeight.w700)),
+    const SizedBox(height:8),
+    Text('${frequency==\'once\'?1:count} appointment(s) · '+money(widget.fees[ceremony])+' per appointment'),
+    const SizedBox(height:6),
+    const Text('Pay later. All occurrences are reserved together or none are booked.'),
+   ]))),
    const SizedBox(height:16),
    FilledButton(onPressed:busy||selected==null?null:submit,child:Text(busy?'Saving…':frequency=='once'?'Confirm appointment':'Confirm appointments')),
   ],
