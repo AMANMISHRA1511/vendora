@@ -64,7 +64,7 @@ jobs:
         working-directory: native
         run: |
           flutter pub get
-          flutter analyze --no-fatal-infos
+          flutter analyze --no-fatal-infos lib test integration_test
           flutter test
       - name: Build debug preview
         working-directory: native
