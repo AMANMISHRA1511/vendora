@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:file_picker/file_picker.dart';
+import 'package:local_auth/local_auth.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
@@ -14,7 +15,52 @@ import 'push.dart';
 import 'payment_settings.dart';
 
 final api=Api();
-void main()=>runApp(MaterialApp(debugShowCheckedModeBanner:false,title:ownerApp?'Vedora Pandit':'Vedora Customer',theme:vedoraTheme(),home:const Home()));
+void main()=>runApp(MaterialApp(debugShowCheckedModeBanner:false,title:ownerApp?'Vedora Pandit':'Vedora Customer',theme:vedoraTheme(),home:const Home(),builder:(context,child)=>AppLock(child:child!)));
+
+class AppLock extends StatefulWidget {
+ final Widget child;
+ const AppLock({super.key,required this.child});
+ static _AppLockState of(BuildContext context)=>context.findAncestorStateOfType<_AppLockState>()!;
+ @override State<AppLock> createState()=>_AppLockState();
+}
+class _AppLockState extends State<AppLock> with WidgetsBindingObserver {
+ final auth=LocalAuthentication();
+ final key='device_app_lock';
+ bool ready=false,enabled=false,locked=true,authenticating=false;
+ String error='';
+ @override void initState(){super.initState();WidgetsBinding.instance.addObserver(this);restore();}
+ Future<void> restore()async{
+  try{final value=await api.storage.read(key:key);if(mounted)setState((){enabled=value=='true';locked=enabled;ready=true;});}
+  catch(_){if(mounted)setState(()=>error='Secure storage unavailable. Reopen the app.');}
+ }
+ Future<bool> verify()async{
+  if(authenticating)return false;
+  setState(()=>authenticating=true);
+  try{return await auth.authenticate(localizedReason:'Unlock Vedora using your phone fingerprint, face or screen lock',options:const AuthenticationOptions(stickyAuth:true));}
+  catch(_){if(mounted)setState(()=>error='Device authentication unavailable. Set a screen lock in phone settings.');return false;}
+  finally{if(mounted)setState(()=>authenticating=false);}
+ }
+ Future<void> unlock()async{if(await verify()&&mounted)setState((){locked=false;error='';});}
+ Future<void> toggle()async{
+  if(!ready||authenticating||!await verify()||!mounted)return;
+  try{await api.storage.write(key:key,value:(!enabled).toString());if(mounted)setState((){enabled=!enabled;locked=false;error='';});}
+  catch(_){if(mounted)setState(()=>error='Could not save app lock setting.');}
+ }
+ @override void didChangeAppLifecycleState(AppLifecycleState state){
+  if(enabled&&!authenticating&&(state==AppLifecycleState.paused||state==AppLifecycleState.hidden)&&mounted)setState(()=>locked=true);
+ }
+ @override void dispose(){WidgetsBinding.instance.removeObserver(this);super.dispose();}
+ @override Widget build(BuildContext context)=>Stack(fit:StackFit.expand,children:[
+  ExcludeSemantics(excluding:!ready||locked,child:IgnorePointer(ignoring:!ready||locked,child:widget.child)),
+  if(!ready||locked)Material(color:Theme.of(context).scaffoldBackgroundColor,child:SafeArea(child:Center(child:Padding(padding:const EdgeInsets.all(28),child:Column(mainAxisSize:MainAxisSize.min,children:[
+   const Icon(Icons.lock_outline,size:64),const SizedBox(height:20),const Text('Vedora app lock',style:TextStyle(fontSize:24,fontWeight:FontWeight.bold)),
+   if(error.isNotEmpty)Text(error,textAlign:TextAlign.center),
+   if(ready)FilledButton.icon(onPressed:authenticating?null:unlock,icon:const Icon(Icons.fingerprint),label:const Text('Unlock with device security'))
+   else if(error.isNotEmpty)TextButton(onPressed:restore,child:const Text('Try again'))
+   else const CircularProgressIndicator(),
+  ]))))),
+ ]);
+}
 
 class Home extends StatefulWidget{
  const Home({super.key});
@@ -445,6 +491,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
     }),
    ),
    if(signedIn&&push.enabled)OutlinedButton.icon(onPressed:busy?null:()async{try{await push.test();if(mounted)notify('Test notification queued. Check your phone notification bar.');}catch(e){if(mounted)notify(e.toString().replaceFirst('Exception: ',''));}},icon:const Icon(Icons.notifications_active_outlined),label:const Text('Send test notification')),
+   ListTile(leading:const Icon(Icons.lock_outline),title:const Text('App lock'),subtitle:const Text('Fingerprint, Face ID or phone passcode'),onTap:()async{final lock=AppLock.of(context);await lock.toggle();if(mounted)notify(lock.enabled?'App lock enabled':'App lock disabled');}),
    ListTile(leading:const Icon(Icons.privacy_tip_outlined),title:const Text('Privacy policy'),onTap:()async{try{if(!await launchUrl(Uri.parse(origin+'/static/privacy.html')))notify('Could not open privacy policy.');}catch(_){notify('Could not open privacy policy.');}}),
    ListTile(leading:const Icon(Icons.system_update_alt),title:const Text('Check app updates'),onTap:checkUpdate),
    ExpansionTile(title:const Text('Photography credits'),children:[FutureBuilder<String>(future:DefaultAssetBundle.of(context).loadString('assets/photos/CREDITS.txt'),builder:(ctx,s)=>Padding(padding:const EdgeInsets.all(14),child:SelectableText(s.data??'Loading credits…')))]),
@@ -480,5 +527,6 @@ class _ChatPageState extends State<ChatPage>{
  Future<void> send()async{if(sending||controller.text.trim().isEmpty)return;setState(()=>sending=true);try{await widget.api.call(path,body:{'body':controller.text.trim()});controller.clear();await refresh();}catch(e){if(mounted)setState(()=>error=e.toString());}finally{if(mounted)setState(()=>sending=false);}}
  Future<void> edit(Json m)async{final c=TextEditingController(text:str(m['body']));final value=await showDialog<String>(context:context,builder:(ctx)=>AlertDialog(title:const Text('Edit message'),content:TextField(controller:c,maxLength:2000),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Cancel')),FilledButton(onPressed:()=>Navigator.pop(ctx,c.text.trim()),child:const Text('Save'))]));c.dispose();if(value==null||value.isEmpty||!mounted)return;try{await widget.api.call(path+'/messages/'+Uri.encodeComponent(str(m['id'])),method:'PUT',body:{'body':value});await refresh();}catch(e){if(mounted)setState(()=>error=e.toString());}}
  Future<void> attach()async{if(sending)return;try{final result=await FilePicker.platform.pickFiles(type:FileType.custom,allowedExtensions:['pdf','png','jpg','jpeg'],withData:true);if(result==null||!mounted)return;final f=result.files.single;if(f.bytes==null||f.size>5*1024*1024)throw Exception('Choose a file under 5 MB.');setState(()=>sending=true);await widget.api.call(path+'/attachments',body:{'filename':f.name,'content':base64Encode(f.bytes!)});await refresh();}catch(e){if(mounted)setState(()=>error=e.toString());}finally{if(mounted)setState(()=>sending=false);}}
- @override Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:Text(str(widget.chat['name'],'Conversation'))),body:SafeArea(child:Column(children:[if(error.isNotEmpty)Text(error),Expanded(child:ListView(padding:const EdgeInsets.all(12),children:[if(messages.isEmpty)const EmptyPanel('No messages yet.'),for(final m in messages)Align(alignment:m['mine']==true||m['mine']==1?Alignment.centerRight:Alignment.centerLeft,child:Card(color:m['mine']==true||m['mine']==1?const Color(0xffffe4bc):Colors.white,child:Padding(padding:const EdgeInsets.all(12),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text(str(m['body'])),if((m['mine']==true||m['mine']==1)&&m['filename']==null)TextButton(onPressed:()=>edit(m),child:const Text('Edit')),Text(stamp(m['created'])+(m['edited_at']!=null?' · Edited':''),style:const TextStyle(fontSize:10))]))))])),Padding(padding:const EdgeInsets.all(10),child:Row(children:[IconButton(tooltip:'Attach file',onPressed:sending?null:attach,icon:const Icon(Icons.attach_file)),Expanded(child:TextField(controller:controller,maxLength:2000,decoration:const InputDecoration(hintText:'Write a message'))),IconButton(onPressed:sending?null:send,icon:const Icon(Icons.send))]))])));
+ Future<void> openAttachment(Json m)async{try{final data=object(await widget.api.call(path+'/attachments/'+Uri.encodeComponent(str(m['id']))));final bytes=base64Decode(str(data['content']));if(!mounted)return;final name=str(data['filename'],'attachment');await showDialog<void>(context:context,builder:(ctx)=>AlertDialog(title:Text(name),content:str(data['mime']).startsWith('image/')?InteractiveViewer(child:Image.memory(bytes,fit:BoxFit.contain)):const Text('PDF document. Save to your device to open it.'),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Close')),FilledButton(onPressed:()async{try{final saved=await FilePicker.platform.saveFile(fileName:name,bytes:bytes);if(ctx.mounted&&saved!=null)Navigator.pop(ctx);}catch(e){if(mounted)setState(()=>error=e.toString());}},child:const Text('Save file'))]));}catch(e){if(mounted)setState(()=>error=e.toString());}}
+ @override Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:Text(str(widget.chat['name'],'Conversation'))),body:SafeArea(child:Column(children:[if(error.isNotEmpty)Text(error),Expanded(child:ListView(padding:const EdgeInsets.all(12),children:[if(messages.isEmpty)const EmptyPanel('No messages yet.'),for(final m in messages)Align(alignment:m['mine']==true||m['mine']==1?Alignment.centerRight:Alignment.centerLeft,child:Card(color:m['mine']==true||m['mine']==1?const Color(0xffffe4bc):Colors.white,child:Padding(padding:const EdgeInsets.all(12),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text(str(m['body'])),if(m['filename']!=null)TextButton.icon(onPressed:()=>openAttachment(m),icon:const Icon(Icons.download),label:const Text('Preview / save')),if((m['mine']==true||m['mine']==1)&&m['filename']==null)TextButton(onPressed:()=>edit(m),child:const Text('Edit')),Text(stamp(m['created'])+(m['edited_at']!=null?' · Edited':''),style:const TextStyle(fontSize:10))]))))])),Padding(padding:const EdgeInsets.all(10),child:Row(children:[IconButton(tooltip:'Attach file',onPressed:sending?null:attach,icon:const Icon(Icons.attach_file)),Expanded(child:TextField(controller:controller,maxLength:2000,decoration:const InputDecoration(hintText:'Write a message'))),IconButton(onPressed:sending?null:send,icon:const Icon(Icons.send))]))])));
 }
