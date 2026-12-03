@@ -132,6 +132,7 @@ def init_db():
     CREATE TABLE IF NOT EXISTS outbox(id TEXT PRIMARY KEY,event_id TEXT NOT NULL,channel TEXT NOT NULL,payload TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending',attempts INTEGER NOT NULL DEFAULT 0,next_attempt INTEGER NOT NULL,last_error TEXT NOT NULL DEFAULT '',UNIQUE(event_id,channel));
     CREATE TABLE IF NOT EXISTS chats(id TEXT PRIMARY KEY,customer_id TEXT NOT NULL REFERENCES users(id),pandit_id TEXT NOT NULL REFERENCES users(id),created INTEGER NOT NULL,UNIQUE(customer_id,pandit_id));
     CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY,chat_id TEXT NOT NULL REFERENCES chats(id),sender_id TEXT NOT NULL REFERENCES users(id),body TEXT NOT NULL,created INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS chat_attachments(message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,filename TEXT NOT NULL,mime TEXT NOT NULL,content TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS payment_settings(id INTEGER PRIMARY KEY CHECK(id=1),gateway_key TEXT NOT NULL,upi_id TEXT NOT NULL DEFAULT '',merchant_name TEXT NOT NULL DEFAULT 'Vedora',qr TEXT NOT NULL DEFAULT '',advance_percent INTEGER NOT NULL DEFAULT 30,allow_offline INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS payments(id TEXT PRIMARY KEY,order_id TEXT NOT NULL REFERENCES orders(id),method TEXT NOT NULL CHECK(method IN ('online','manual')),amount INTEGER NOT NULL CHECK(amount>0),status TEXT NOT NULL,created INTEGER NOT NULL,expires INTEGER NOT NULL,gateway_order TEXT UNIQUE,gateway_payment TEXT UNIQUE,reference TEXT UNIQUE,upi_id TEXT NOT NULL DEFAULT '',merchant_name TEXT NOT NULL DEFAULT '',qr TEXT NOT NULL DEFAULT '');
     CREATE INDEX IF NOT EXISTS payments_order ON payments(order_id,status);
@@ -913,7 +914,7 @@ def chat_access(c,req,id):
 @app.get('/api/chats/{id}')
 def messages(req:Request,id:str):
     with transaction() as c:
-        u=chat_access(c,req,id);return rows(c,'SELECT id,body,created,sender_id=? AS mine FROM messages WHERE chat_id=? ORDER BY created,rowid LIMIT 500',(u['id'],id))
+        u=chat_access(c,req,id);return rows(c,'SELECT m.id,m.body,m.created,m.sender_id=? AS mine,a.filename,a.mime FROM messages m LEFT JOIN chat_attachments a ON a.message_id=m.id WHERE m.chat_id=? ORDER BY m.created,m.rowid LIMIT 500',(u['id'],id))
 @app.post('/api/chats/{id}')
 def send_message(req:Request,id:str,data:dict):
     body=field(data,'body',1,2000)
@@ -925,6 +926,36 @@ def send_message(req:Request,id:str,data:dict):
         recipient=chat['pandit_id'] if chat['customer_id']==u['id'] else chat['customer_id']
         app_alert(c,recipient,'message:'+mid,'chat','New message','You have a new message in your Vedora conversation.',id)
         return {'ok':True}
+@app.post('/api/chats/{id}/attachments')
+def send_attachment(req:Request,id:str,data:dict):
+    if STAGING:fail(403,'Attachments are disabled in staging.')
+    filename=field(data,'filename',1,120)
+    if any(x in filename for x in ('/','\\','\r','\n')):fail(400,'Invalid filename.')
+    encoded=field(data,'content',4,6990510)
+    try:raw=base64.b64decode(encoded,validate=True)
+    except (ValueError,TypeError):fail(400,'Invalid attachment.')
+    if not 0<len(raw)<=5*1024*1024:fail(400,'Attachments must be under 5 MB.')
+    if raw.startswith(b'%PDF-'):mime='application/pdf'
+    elif raw.startswith(b'\x89PNG\r\n\x1a\n'):mime='image/png'
+    elif raw.startswith(b'\xff\xd8\xff'):mime='image/jpeg'
+    else:fail(400,'Only PDF, PNG and JPEG files are supported.')
+    with transaction(True) as c:
+        u=chat_access(c,req,id);mid=uid()
+        c.execute('INSERT INTO messages VALUES(?,?,?,?,?)',(mid,id,u['id'],'Attachment: '+filename,now()))
+        c.execute('INSERT INTO chat_attachments VALUES(?,?,?,?)',(mid,filename,mime,encoded))
+        chat=one(c,'SELECT customer_id,pandit_id FROM chats WHERE id=?',(id,))
+        recipient=chat['pandit_id'] if chat['customer_id']==u['id'] else chat['customer_id']
+        app_alert(c,recipient,'message:'+mid,'chat','New attachment','You received a file in your Vedora conversation.',id)
+    return {'ok':True,'id':mid}
+
+@app.get('/api/chats/{id}/attachments/{mid}')
+def get_attachment(req:Request,id:str,mid:str):
+    with transaction() as c:
+        chat_access(c,req,id)
+        item=one(c,'SELECT a.filename,a.mime,a.content FROM chat_attachments a JOIN messages m ON m.id=a.message_id WHERE m.chat_id=? AND m.id=?',(id,mid))
+        if not item:fail(404,'Attachment not found.')
+        return dict(item)
+
 @app.get('/api/notifications')
 def notification_inbox(req:Request):
     with transaction() as c:
