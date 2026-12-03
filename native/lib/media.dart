@@ -29,7 +29,7 @@ class _VedoraCallState extends State<VedoraCall> with WidgetsBindingObserver{
  RTCPeerConnection? pc;
  MediaStream? local;
  Timer? polling,clock;
- DateTime? connectedAt,signaledAt;
+ DateTime? connectedAt,signaledAt,disconnectedAt;
  String callId='',status='',error='',stage='initialization';
  bool busy=false,closing=false,fetching=false,remoteApplied=false,muted=false,speaker=false,camera=true,renderersReady=false;
  int seconds=0;
@@ -54,16 +54,17 @@ class _VedoraCallState extends State<VedoraCall> with WidgetsBindingObserver{
   conn.onConnectionState=(state){
    if(!mounted||closing)return;
    if(state==RTCPeerConnectionState.RTCPeerConnectionStateConnected){
-    connectedAt??=DateTime.now();setState(()=>status='Connected');
+    connectedAt??=DateTime.now();disconnectedAt=null;setState(()=>status='Connected');
     clock??=Timer.periodic(const Duration(seconds:1),(_){if(mounted)setState(()=>seconds=DateTime.now().difference(connectedAt!).inSeconds);});
    }else if(state==RTCPeerConnectionState.RTCPeerConnectionStateFailed){
     setState((){status='Connection failed';error='Could not connect media. Network relay may be required.';});unawaited(finish(closePage:false));
-   }else if(state==RTCPeerConnectionState.RTCPeerConnectionStateDisconnected){setState(()=>status='Reconnecting media…');}
+   }else if(state==RTCPeerConnectionState.RTCPeerConnectionStateDisconnected){disconnectedAt??=DateTime.now();setState(()=>status='Reconnecting media…');}
   };
   stage='microphone/camera permission and capture';
   final stream=await navigator.mediaDevices.getUserMedia({'audio':true,'video':widget.video?{'facingMode':'user','width':640,'height':480}:false});
   if(closing||!mounted){for(final t in stream.getTracks()){await t.stop();}await stream.dispose();throw StateError('Call closed');}
   local=stream;if(widget.video)localView.srcObject=stream;
+  try{await Helper.setSpeakerphoneOn(widget.video);speaker=widget.video;}catch(_){}
   for(final track in stream.getTracks()){await conn.addTrack(track,stream);}
   if(mounted)setState((){});
  }
@@ -101,7 +102,7 @@ class _VedoraCallState extends State<VedoraCall> with WidgetsBindingObserver{
     callId=str(result['id']);
     if(closing||!mounted){await endSignal();return;}
     if(callId.isEmpty)throw StateError('No call ID returned');
-    signaledAt=DateTime.now();setState(()=>status='Ringing…');
+    signaledAt=DateTime.now();if(connectedAt==null)setState(()=>status='Ringing…');
    }
    polling??=Timer.periodic(const Duration(seconds:2),(_)=>poll());
    await poll();
@@ -122,6 +123,7 @@ class _VedoraCallState extends State<VedoraCall> with WidgetsBindingObserver{
     await pc!.setRemoteDescription(RTCSessionDescription(normalized(str(data['answer'])),'answer'));remoteApplied=true;signaledAt=DateTime.now();
     if(mounted&&connectedAt==null)setState(()=>status='Connecting media…');
    }
+   if(disconnectedAt!=null&&DateTime.now().difference(disconnectedAt!).inSeconds>30){if(mounted)setState((){status='Connection lost';error='Media connection did not recover. Please call again.';});await finish(closePage:false);return;}
    if(signaledAt!=null&&connectedAt==null&&remoteApplied&&DateTime.now().difference(signaledAt!).inSeconds>35){
     if(mounted)setState((){status='Call could not connect';error='A network relay may be required.';});await finish(closePage:false);
    }
