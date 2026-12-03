@@ -1,5 +1,5 @@
 """Optional, free Firebase Cloud Messaging HTTP v1 transport.
-Only generic messages appear on a lock screen. The app inbox is authoritative.
+Event labels appear on the lock screen; private details stay in the app.
 Never commit service account credentials or device tokens.
 """
 import json
@@ -25,14 +25,14 @@ def configured():
 def credentials(raw):
     return Credentials.from_service_account_info(json.loads(raw),scopes=['https://www.googleapis.com/auth/firebase.messaging'])
 
-def send(token,alert_id):
+def send(token,alert_id,title='Vedora',body='You have a new update. Open the app to view it.'):
     if not configured():raise RuntimeError('Firebase server credentials are missing or invalid')
     project=os.environ['FIREBASE_PROJECT_ID'].strip()
     if not re.fullmatch(r'[a-z][a-z0-9-]{3,62}',project):raise ValueError('Invalid Firebase project ID')
     cred=credentials(os.environ['FIREBASE_SERVICE_ACCOUNT_JSON'])
     with AuthorizedSession(cred) as session:
         r=session.post('https://fcm.googleapis.com/v1/projects/'+project+'/messages:send',json={
-            'message':{'token':token,'notification':{'title':'Vedora','body':'You have a new update. Open the app to view it.'},'data':{'alert_id':alert_id},'android':{'priority':'HIGH','notification':{'tag':alert_id,'channel_id':'vedora_updates','sound':'default'}},'apns':{'headers':{'apns-push-type':'alert','apns-priority':'10'},'payload':{'aps':{'sound':'default'}}}}
+            'message':{'token':token,'notification':{'title':title,'body':body},'data':{'alert_id':alert_id},'android':{'priority':'HIGH','notification':{'tag':alert_id,'channel_id':'vedora_alerts_v2','sound':'default'}},'apns':{'headers':{'apns-push-type':'alert','apns-priority':'10'},'payload':{'aps':{'sound':'default'}}}}
         },timeout=12)
         if r.status_code==404:
             try:
