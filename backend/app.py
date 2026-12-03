@@ -1007,7 +1007,7 @@ def send_message(req:Request,id:str,data:dict):
         c.execute('INSERT INTO messages VALUES(?,?,?,?,?)',(mid,id,u['id'],body,now()))
         chat=one(c,'SELECT customer_id,pandit_id FROM chats WHERE id=?',(id,))
         recipient=chat['pandit_id'] if chat['customer_id']==u['id'] else chat['customer_id']
-        app_alert(c,recipient,'message:'+mid,'chat','New message','You have a new message in your Vedora conversation.',id)
+        app_alert(c,recipient,'message:'+mid,'chat','New message from '+str(u['name'])[:80],'Tap to read the message in Vedora.',id)
         return {'ok':True}
 @app.put('/api/chats/{id}/messages/{mid}')
 def edit_message(req:Request,id:str,mid:str,data:dict):
@@ -1066,7 +1066,7 @@ def start_call(req:Request,id:str,data:dict):
             if clean_call(c,row)['state'] in ('ringing','accepted'):fail(409,'A call is already in progress.')
         call_id=uid();video=int(data.get('video') is True)
         c.execute('INSERT INTO chat_calls VALUES(?,?,?,?,?,?,?,?,?,?)',(call_id,id,u['id'],other,video,'ringing',offer,'',now(),now()))
-        app_alert(c,other,'call:'+call_id,'chat','Incoming video call' if video else 'Incoming voice call','Open Vedora to answer.',id)
+        app_alert(c,other,'call:'+call_id,'chat',('Incoming video call from ' if video else 'Incoming voice call from ')+str(u['name'])[:80],'Tap to open Vedora and answer.',id)
         return {'id':call_id,'state':'ringing'}
 
 @app.get('/api/calls/{id}')
@@ -1114,7 +1114,7 @@ def send_attachment(req:Request,id:str,data:dict):
         c.execute('INSERT INTO chat_attachments VALUES(?,?,?,?)',(mid,filename,mime,encoded))
         chat=one(c,'SELECT customer_id,pandit_id FROM chats WHERE id=?',(id,))
         recipient=chat['pandit_id'] if chat['customer_id']==u['id'] else chat['customer_id']
-        app_alert(c,recipient,'message:'+mid,'chat','New attachment','You received a file in your Vedora conversation.',id)
+        app_alert(c,recipient,'message:'+mid,'chat',('Voice message from ' if mime=='audio/mp4' else 'Photo from ' if mime.startswith('image/') else 'PDF from ')+str(u['name'])[:80],'Tap to view in Vedora.',id)
     return {'ok':True,'id':mid}
 
 @app.get('/api/chats/{id}/attachments/{mid}')
