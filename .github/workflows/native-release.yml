@@ -81,7 +81,7 @@ jobs:
           python native/tools/validate_signing.py
           python native/tools/configure_signing.py
           cd native
-          flutter build apk --release --dart-define=REGISTRATION_BUILD="$REGISTRATION_BUILD" --dart-define=OWNER_APP=${{ matrix.app == 'pandit' }} --dart-define=FIREBASE_CONFIGURED=true --dart-define=API_ORIGIN="$VEDORA_PRODUCTION_ORIGIN"
+          flutter build apk --release --build-number="$((1000 + GITHUB_RUN_NUMBER))" --dart-define=VEDORA_BUILD_CODE="$((1000 + GITHUB_RUN_NUMBER))" --dart-define=REGISTRATION_BUILD="$REGISTRATION_BUILD" --dart-define=OWNER_APP=${{ matrix.app == 'pandit' }} --dart-define=FIREBASE_CONFIGURED=true --dart-define=API_ORIGIN="$VEDORA_PRODUCTION_ORIGIN"
       - name: Verify production signature and integrity
         env:
           EXPECTED_FINGERPRINT: ${{ secrets.VEDORA_SIGNING_CERT_SHA256 }}
@@ -132,4 +132,4 @@ jobs:
         run: |
           sha256sum -c Vedora-customer-release.apk.sha256
           sha256sum -c Vedora-pandit-release.apk.sha256
-          gh release create "production-${GITHUB_SHA:0:12}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Vedora Customer and Pandit" --notes "Signed production APKs with merchant-scoped booking and payments." *.apk *.sha256
+          gh release create "production-${GITHUB_SHA:0:12}-v$((1000 + GITHUB_RUN_NUMBER))" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Vedora Customer and Pandit" --notes "Signed production APKs with merchant-scoped booking and payments." *.apk *.sha256
