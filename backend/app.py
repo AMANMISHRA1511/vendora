@@ -1461,6 +1461,23 @@ def app_version(audience:str='customer'):
         n=int(env(prefix+'_LATEST_VERSION_CODE'));url=env(prefix+'_STORE_URL');u=urlparse(url);host=u.hostname or ''
         if n<1 or u.scheme!='https' or u.username or u.password or not (host=='uptodown.com' or host.endswith('.uptodown.com') or host=='play.google.com'):raise ValueError()
     except (ValueError,TypeError):n=None;url=''
+    # Only published production releases with both signed APKs and checksums qualify.
+    import urllib.request
+    try:
+        request=urllib.request.Request('https://api.github.com/repos/AMANMISHRA1511/vendora/releases?per_page=30',headers={'Accept':'application/vnd.github+json','User-Agent':'Vedora-update-check'})
+        with urllib.request.urlopen(request,timeout=5) as response:
+            releases=json.load(response)
+        for release in releases:
+            tag=release.get('tag_name','')
+            match=re.fullmatch(r'production-([0-9a-f]{12})-v([0-9]+)',tag)
+            if not match or release.get('draft') or release.get('prerelease'):continue
+            code=int(match.group(2))
+            assets={a.get('name') for a in release.get('assets',[]) if a.get('state')=='uploaded' and a.get('size',0)>0}
+            required={f'Vedora-{app}-release.apk{suffix}' for app in ('customer','pandit') for suffix in ('','.sha256')}
+            if required.issubset(assets) and (n is None or code>n):
+                n=code;url=f'https://github.com/AMANMISHRA1511/vendora/releases/download/{tag}/Vedora-{audience}-release.apk'
+    except (OSError,ValueError,TypeError,KeyError):
+        if n is None:fail(503,'Update service temporarily unavailable.')
     return {'ui_version':UI_VERSION,'native_version_code':n,'store_url':url}
 
 def web_page(filename):
