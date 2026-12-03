@@ -30,7 +30,7 @@ class _VedoraCallState extends State<VedoraCall> with WidgetsBindingObserver{
  MediaStream? local;
  Timer? polling,clock;
  DateTime? connectedAt,signaledAt;
- String callId='',status='',error='';
+ String callId='',status='',error='',stage='initialization';
  bool busy=false,closing=false,fetching=false,remoteApplied=false,muted=false,speaker=false,camera=true,renderersReady=false;
  int seconds=0;
  bool get incoming=>widget.incomingId.isNotEmpty;
@@ -42,9 +42,11 @@ class _VedoraCallState extends State<VedoraCall> with WidgetsBindingObserver{
   else{polling=Timer.periodic(const Duration(seconds:2),(_)=>poll());poll();}
  }
  Future<void> prepare()async{
+  stage='network configuration';
   final cfg=object(await widget.api.call('/calls/config'));
   if(closing||!mounted)throw StateError('Call closed');
   if(widget.video){await localView.initialize();await remoteView.initialize();renderersReady=true;}
+  stage='peer connection';
   final conn=await createPeerConnection({'iceServers':cfg['iceServers'],'sdpSemantics':'unified-plan'});
   if(closing||!mounted){await conn.close();await conn.dispose();throw StateError('Call closed');}
   pc=conn;
@@ -58,6 +60,7 @@ class _VedoraCallState extends State<VedoraCall> with WidgetsBindingObserver{
     setState((){status='Connection failed';error='Could not connect media. Network relay may be required.';});unawaited(finish(closePage:false));
    }else if(state==RTCPeerConnectionState.RTCPeerConnectionStateDisconnected){setState(()=>status='Reconnecting media…');}
   };
+  stage='microphone/camera permission and capture';
   final stream=await navigator.mediaDevices.getUserMedia({'audio':true,'video':widget.video?{'facingMode':'user','width':640,'height':480}:false});
   if(closing||!mounted){for(final t in stream.getTracks()){await t.stop();}await stream.dispose();throw StateError('Call closed');}
   local=stream;if(widget.video)localView.srcObject=stream;
@@ -65,11 +68,12 @@ class _VedoraCallState extends State<VedoraCall> with WidgetsBindingObserver{
   if(mounted)setState((){});
  }
  Future<String> gather(RTCSessionDescription description)async{
+  stage='ICE network candidate gathering';
   final conn=pc!;final complete=Completer<void>();
   conn.onIceGatheringState=(state){if(state==RTCIceGatheringState.RTCIceGatheringStateComplete&&!complete.isCompleted)complete.complete();};
   await conn.setLocalDescription(description);
   if(conn.iceGatheringState==RTCIceGatheringState.RTCIceGatheringStateComplete&&!complete.isCompleted)complete.complete();
-  await complete.future.timeout(const Duration(seconds:20));
+  await complete.future.timeout(const Duration(seconds:12),onTimeout:(){});
   final sdp=(await conn.getLocalDescription())?.sdp;
   if(sdp==null||!sdp.contains('a=candidate:'))throw StateError('No usable network candidates. Check internet connection.');
   return sdp;
@@ -92,6 +96,7 @@ class _VedoraCallState extends State<VedoraCall> with WidgetsBindingObserver{
    }else{
     final offer=await gather(await pc!.createOffer());
     if(closing||!mounted)return;
+    stage='outgoing call signaling';
     final result=object(await widget.api.call('/chats/'+Uri.encodeComponent(widget.chatId)+'/calls',body:{'offer':offer,'video':widget.video}));
     callId=str(result['id']);
     if(closing||!mounted){await endSignal();return;}
@@ -100,7 +105,7 @@ class _VedoraCallState extends State<VedoraCall> with WidgetsBindingObserver{
    }
    polling??=Timer.periodic(const Duration(seconds:2),(_)=>poll());
    await poll();
-  }catch(e){if(mounted&&!closing){setState((){status='Call unavailable';error=e.toString();});await finish(closePage:false);}}
+  }catch(e){if(mounted&&!closing){setState((){status='Call unavailable';error='$stage: $e';});await finish(closePage:false);}}
   finally{if(mounted)setState(()=>busy=false);}
  }
  Future<void> poll()async{
@@ -139,7 +144,7 @@ class _VedoraCallState extends State<VedoraCall> with WidgetsBindingObserver{
  Future<void> toggleMic()async{final stream=local;if(stream==null)return;setState(()=>muted=!muted);for(final t in stream.getAudioTracks()){t.enabled=!muted;}}
  Future<void> toggleCamera()async{final stream=local;if(stream==null)return;setState(()=>camera=!camera);for(final t in stream.getVideoTracks()){t.enabled=camera;}}
  Future<void> toggleSpeaker()async{try{await Helper.setSpeakerphoneOn(!speaker);if(mounted)setState(()=>speaker=!speaker);}catch(e){if(mounted)setState(()=>error=e.toString());}}
- @override void didChangeAppLifecycleState(AppLifecycleState state){if(state==AppLifecycleState.paused||state==AppLifecycleState.detached){if(!closing){if(mounted)setState(()=>status='Call ended when app left foreground');unawaited(finish(closePage:false));}}}
+ @override void didChangeAppLifecycleState(AppLifecycleState state){if(state==AppLifecycleState.detached||(state==AppLifecycleState.paused&&connectedAt!=null)){if(!closing){if(mounted)setState(()=>status='Call ended when app left foreground');unawaited(finish(closePage:false));}}}
  @override void dispose(){WidgetsBinding.instance.removeObserver(this);closing=true;unawaited(endSignal());unawaited(release().whenComplete(()async{if(renderersReady){await localView.dispose();await remoteView.dispose();}}));super.dispose();}
  String get elapsed=>(seconds~/60).toString().padLeft(2,'0')+':'+(seconds%60).toString().padLeft(2,'0');
  @override Widget build(BuildContext context)=>Scaffold(
