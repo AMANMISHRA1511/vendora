@@ -40,6 +40,7 @@ jobs:
         run: |
           flutter create --no-pub --platforms=android --org com.vedora.nativeapp --project-name "$APP" "$RUNNER_TEMP/vedora-shell"
           cp -R "$RUNNER_TEMP/vedora-shell/android" native/android
+          python native/tools/generate_notification_sounds.py
           find native/android/app/src/main -name MainActivity.kt -exec sed -i 's/FlutterActivity/FlutterFragmentActivity/g' {} +
           mkdir -p native/android/app/src/main/res/drawable
           cp android/app/src/main/res/drawable/vedora_icon.xml native/android/app/src/main/res/drawable/
@@ -47,10 +48,12 @@ jobs:
           python - <<'PY'
           import pathlib, os
           p=pathlib.Path('native/android/app/src/main/AndroidManifest.xml')
-          s=p.read_text().replace('<application','<uses-permission android:name="android.permission.INTERNET"/>\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>\n    <uses-permission android:name="android.permission.USE_BIOMETRIC"/>\n    <uses-permission android:name="android.permission.RECORD_AUDIO"/>\n    <uses-permission android:name="android.permission.CAMERA"/>\n    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>\n    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>\n    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>\n    <application android:allowBackup="false" android:usesCleartextTraffic="false"',1)
+          s=p.read_text().replace('<application','<uses-permission android:name="android.permission.INTERNET"/>\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>\n    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT"/>\n    <uses-permission android:name="android.permission.USE_BIOMETRIC"/>\n    <uses-permission android:name="android.permission.RECORD_AUDIO"/>\n    <uses-permission android:name="android.permission.CAMERA"/>\n    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>\n    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>\n    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>\n    <application android:allowBackup="false" android:usesCleartextTraffic="false"',1)
           s=s.replace('android:label="'+os.environ['APP']+'"','android:label="Vedora '+os.environ['APP'].title()+'"')
           s=s.replace('<activity','<meta-data android:name="firebase_messaging_auto_init_enabled" android:value="false"/>\n        <meta-data android:name="firebase_analytics_collection_enabled" android:value="false"/>\n        <activity',1)
-          s=s.replace('<activity','<meta-data android:name="com.google.firebase.messaging.default_notification_channel_id" android:value="vedora_alerts_v2"/>\n        <activity',1)
+          s=s.replace('<activity','<meta-data android:name="com.google.firebase.messaging.default_notification_channel_id" android:value="vedora_alerts_v3"/>\n        <activity',1)
+          s=s.replace('<activity','<receiver android:name="com.dexterous.flutterlocalnotifications.ActionBroadcastReceiver" android:exported="false"/>\n        <activity',1)
+          s=s.replace('<activity','<activity android:showWhenLocked="true" android:turnScreenOn="true"',1)
           p.write_text(s)
           p=pathlib.Path('native/android/app/build.gradle.kts')
           s=p.read_text().replace('minSdk = flutter.minSdkVersion','minSdk = 24').replace('compileOptions {','compileOptions {\n        isCoreLibraryDesugaringEnabled = true',1)
