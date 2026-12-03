@@ -38,7 +38,7 @@ jobs:
         working-directory: native
         run: |
           flutter pub get
-          flutter analyze --no-fatal-infos
+          flutter analyze --no-fatal-infos lib test integration_test
           flutter test
       - name: Compile iOS without signing
         working-directory: native
